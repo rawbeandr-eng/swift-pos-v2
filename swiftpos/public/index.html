@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SwiftPOS — Sign in</title>
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body class="center-page">
+  <main class="auth">
+    <div class="brand">Swift<b>POS</b></div>
+    <p class="muted" id="sub">Sign in to the register or back office</p>
+
+    <form id="login">
+      <label class="field"><span>Username</span><input class="inp" name="username" autocomplete="username" required autofocus></label>
+      <label class="field"><span>Password</span><input class="inp" name="password" type="password" autocomplete="current-password" required></label>
+      <button class="btn primary block lg">Sign in</button>
+      <div class="err" id="err" role="alert"></div>
+    </form>
+
+    <form id="change" hidden>
+      <label class="field"><span>Current password</span><input class="inp" name="current" type="password" required autocomplete="current-password"></label>
+      <label class="field"><span>New password (6+ characters)</span><input class="inp" name="next" type="password" minlength="6" required autocomplete="new-password"></label>
+      <label class="field"><span>Repeat new password</span><input class="inp" name="again" type="password" minlength="6" required autocomplete="new-password"></label>
+      <button class="btn primary block lg">Set password</button>
+      <div class="err" id="err2" role="alert"></div>
+    </form>
+
+    <nav class="auth-links"><a href="/clock.html">Time clock</a><a href="/display.html">Customer display</a></nav>
+  </main>
+  <script src="/js/common.js"></script>
+  <script>
+    function home() {
+      const u = API.user;
+      if (u?.mustChange) {
+        $('login').hidden = true; $('change').hidden = false;
+        $('sub').textContent = `Hi ${u.name}, choose a new password before continuing.`;
+        return;
+      }
+      if (API.can('pos')) location.href = '/pos.html';
+      else if (API.canAny(ADMIN_PERMS)) location.href = '/admin.html';
+      else $('err').textContent = 'Your role has no access to the register or back office.';
+    }
+    $('login').onsubmit = async e => {
+      e.preventDefault();
+      $('err').textContent = '';
+      try {
+        const f = e.target;
+        const { token, user } = await API.post('/auth/login', { username: f.username.value, password: f.password.value });
+        API.save(token, user);
+        home();
+      } catch (er) { $('err').textContent = er.message; }
+    };
+    $('change').onsubmit = async e => {
+      e.preventDefault();
+      const f = e.target;
+      if (f.next.value !== f.again.value) return ($('err2').textContent = "New passwords don't match.");
+      try {
+        await API.post('/auth/password', { current: f.current.value, next: f.next.value });
+        API.save(API.token, { ...API.user, mustChange: false });
+        home();
+      } catch (er) { $('err2').textContent = er.message; }
+    };
+    if (API.token && API.user) API.get('/auth/me').then(u => { API.save(API.token, u); home(); }).catch(() => {});
+  </script>
+</body>
+</html>

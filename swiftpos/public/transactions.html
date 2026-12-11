@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SwiftPOS — Transactions</title>
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">Swift<b>POS</b></div>
+    <span class="muted">Transaction history</span>
+    <div class="spacer"></div>
+    <span class="chip" id="who"></span>
+    <button class="btn sm" onclick="window.opener ? window.close() : (location.href = '/pos.html')">Back to register</button>
+  </header>
+  <main class="view" id="tx" style="height:calc(100% - 56px)"></main>
+  <script src="/js/common.js"></script>
+  <script src="/js/transactions.js"></script>
+  <script>
+    API.require('pos', 'sales', 'reports');
+    $('who').textContent = API.user.name;
+    (async () => {
+      const s = await attempt(() => API.get('/settings'));
+      window.CUR = s?.currency || '$';
+      attempt(() => mountTransactions($('tx'), { register: localStorage.getItem('sp_register') || '1' }));
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Receipt</title>
+  <link rel="stylesheet" href="/css/app.css">
+  <style>
+    body { background: #2a2b33; }
+    .bar { position: sticky; top: 0; display: flex; gap: 6px; flex-wrap: wrap; padding: 10px; background: var(--s1); border-bottom: 1px solid var(--line); }
+    .paper { margin: 18px auto; box-shadow: 0 6px 30px #0008; }
+    @media print {
+      body { background: #fff; }
+      .bar { display: none; }
+      .paper.paper { margin: 0; box-shadow: none; padding: 0 2mm; }
+    }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <button class="btn primary sm" id="p-browser">Print preview</button>
+    <button class="btn sm" id="p-net">Send to thermal printer</button>
+    <button class="btn sm" id="p-silent" hidden>Print silently (desktop)</button>
+    <button class="btn sm" id="p-bin">Download ESC/POS</button>
+    <select class="inp" id="w" style="width:auto;padding:5px 8px"><option value="80">80 mm</option><option value="58">58 mm</option></select>
+    <button class="btn sm ghost" onclick="window.close()">Close</button>
+  </div>
+  <div class="paper w80" id="paper"><p class="c">Loading receipt…</p></div>
+
+  <script src="/js/common.js"></script>
+  <script src="/js/receipt-render.js"></script>
+  <script>document.head.insertAdjacentHTML('beforeend', `<style>${RECEIPT_CSS}</style>`);</script>
+  <script>
+    API.require('pos', 'sales', 'reports', 'customers');
+    const q = new URLSearchParams(location.search), id = Number(q.get('id'));
+    let settings = {};
+
+    function render(data) {
+      const width = $('w').value;
+      applyPaper($('paper'), settings, width);
+      $('paper').innerHTML = receiptHtml(data, settings, width);
+      return new Promise(res => { const img = $('paper').querySelector('img.code'); if (!img || img.complete) res(); else img.onload = img.onerror = res; });
+    }
+
+    async function printSilent() {
+      const r = await window.electronAPI.printSilent({ deviceName: settings.desktop_printer || undefined });
+      if (!r.ok) toast('Printing failed: ' + (r.err || 'unknown error'), 'e');
+      return r.ok;
+    }
+
+    (async () => {
+      try {
+        let data;
+        [settings, data] = await Promise.all([API.get('/settings'), API.get('/sales/' + id)]);
+        window.CUR = settings.currency || '$';
+        $('w').value = settings.receipt_width === '58' ? '58' : '80';
+        document.title = 'Receipt ' + data.sale.receipt_no;
+        await render(data);
+        $('w').onchange = () => render(data);
+        $('p-silent').hidden = !window.electronAPI;
+        if (q.get('autoprint')) {
+          if (window.electronAPI) { if (await printSilent()) window.close(); }
+          else { window.print(); }
+        }
+      } catch (e) { $('paper').innerHTML = `<p class="c">${esc(e.message)}</p>`; }
+    })();
+
+    $('p-browser').onclick = () => window.print();
+    $('p-silent').onclick = printSilent;
+    $('p-net').onclick = () => attempt(() => API.post(`/sales/${id}/print`), 'Sent to receipt printer');
+    $('p-bin').onclick = () => attempt(async () => {
+      const blob = await API.get(`/sales/${id}/escpos`);
+      const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `receipt-${id}.bin` });
+      a.click(); URL.revokeObjectURL(a.href);
+    });
+  </script>
+</body>
+</html>

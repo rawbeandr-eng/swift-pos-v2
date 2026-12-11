@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SwiftPOS — Customer display</title>
+  <link rel="stylesheet" href="/css/app.css">
+  <style>
+    body { overflow: hidden; cursor: none; }
+    body.pointer { cursor: default; }
+    .stage { position: fixed; inset: 0; display: none; }
+    .stage.on { display: flex; }
+
+    /* Idle slideshow */
+    #idle { background: #000; align-items: center; justify-content: center; }
+    #slides { position: absolute; inset: 0; }
+    #slides > * { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; transition: opacity .8s; }
+    #slides > .show { opacity: 1; }
+    #idle-fallback { text-align: center; padding: 6vw; }
+    #idle-fallback .brand { font-size: 12vw; line-height: .9; }
+    #idle-fallback p { font-size: 2.4vw; color: var(--muted); margin-top: 2vw; }
+    #idle-logo { max-height: 18vh; max-width: 50vw; margin-bottom: 3vh; }
+
+    /* Active checkout */
+    #active { display: none; grid-template-columns: 1.4fr 1fr; }
+    #active.on { display: grid; }
+    .items { padding: 4vh 3vw; overflow-y: auto; scroll-behavior: smooth; }
+    .items h2 { font-size: 2vw; color: var(--muted); margin-bottom: 2vh; font-weight: 600; }
+    .it { display: grid; grid-template-columns: 3.2vw 1fr auto; gap: 1.2vw; align-items: baseline; padding: 1.4vh 0; border-bottom: 1px solid var(--line); font-size: 1.8vw; }
+    .it .q { font-family: var(--fm); color: var(--muted); }
+    .it img { width: 2.6vw; height: 2.6vw; object-fit: cover; border-radius: 6px; vertical-align: middle; margin-right: .6vw; }
+    .hello { font-size: 1.8vw; margin-bottom: auto; padding: 1.4vh 1.2vw; border-radius: 10px; background: var(--s2); border: 1px solid #3a2f60; }
+    .hello b { color: #b991ff; }
+    #thanks .pts { font-size: 2vw; color: #b991ff; }
+    .it small { display: block; color: var(--muted); font-size: 1.1vw; }
+    .it.fresh { animation: flash 1.2s ease-out; }
+    @keyframes flash { from { background: var(--accent-dim); } to { background: transparent; } }
+    .sum { background: var(--s1); border-left: 1px solid var(--line); padding: 5vh 3vw; display: flex; flex-direction: column; justify-content: flex-end; gap: 1.6vh; }
+    .sum .line { font-size: 1.8vw; }
+    .due-label { font-size: 2vw; color: var(--muted); margin-top: 3vh; }
+    .due { font-family: var(--fh); font-size: 11vw; line-height: .9; color: var(--accent); letter-spacing: 1px; word-break: break-all; }
+
+    /* Thank you */
+    #thanks { flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 3vh; padding: 5vw;
+      background: radial-gradient(ellipse at center, #10240f 0%, var(--bg) 70%); }
+    #thanks h1 { font-family: var(--fh); font-size: 8vw; letter-spacing: 1px; font-weight: 400; line-height: 1; }
+    #thanks .chg { font-size: 2.4vw; color: var(--muted); }
+    #thanks .chg b { display: block; font-family: var(--fh); font-weight: 400; font-size: 10vw; color: var(--green); line-height: 1; }
+    #hint { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%); font-size: 12px; color: var(--muted); background: #000a; padding: 6px 12px; border-radius: 20px; transition: opacity .5s; }
+    @media (max-width: 800px) { #active.on { grid-template-columns: 1fr; grid-template-rows: 1fr auto; } .it, .sum .line { font-size: 16px; } .due { font-size: 64px; } }
+  </style>
+</head>
+<body>
+  <section class="stage on" id="idle" aria-live="polite">
+    <div id="slides"></div>
+    <div id="idle-fallback">
+      <img id="idle-logo" alt="" hidden>
+      <div class="brand" id="idle-name">Swift<b>POS</b></div>
+      <p id="idle-welcome"></p>
+    </div>
+  </section>
+
+  <section class="stage" id="active" aria-live="polite">
+    <div class="items" id="items"><h2>Your items</h2><div id="item-list"></div></div>
+    <div class="sum">
+      <div class="hello" id="d-hello" hidden></div>
+      <div class="line"><span>Subtotal</span><span class="num" id="d-sub"></span></div>
+      <div class="line" id="d-disc-row"><span>Discount</span><span class="num" id="d-disc"></span></div>
+      <div class="line" id="d-redeem-row"><span id="d-redeem-l">Points redeemed</span><span class="num" id="d-redeem"></span></div>
+      <div class="line"><span id="d-tax-l">Tax</span><span class="num" id="d-tax"></span></div>
+      <div class="due-label">Total</div>
+      <div class="due" id="d-total"></div>
+    </div>
+  </section>
+
+  <section class="stage" id="thanks" aria-live="assertive">
+    <h1 id="thanks-msg">Thank you!</h1>
+    <div class="chg" id="thanks-chg"></div>
+    <div class="pts" id="thanks-pts"></div>
+  </section>
+
+  <div id="hint">Tap anywhere for full screen</div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/js/common.js"></script>
+  <script>
+    const REG = new URLSearchParams(location.search).get('register') || '1';
+    let cfg = { settings: {}, media: [] }, mode = 'idle', thanksTimer, slideTimer, slideIdx = -1, lastCart = { items: [] }, prevCount = 0;
+    const socket = io();
+
+    function show(id) {
+      mode = id;
+      document.querySelectorAll('.stage').forEach(s => s.classList.toggle('on', s.id === id));
+      if (id === 'idle') startSlides(); else stopSlides();
+    }
+
+    // ----- Idle: admin-uploaded slideshow -----
+    function stopSlides() { clearTimeout(slideTimer); document.querySelectorAll('#slides video').forEach(v => v.pause()); }
+    function startSlides() {
+      stopSlides();
+      const hasMedia = cfg.media.length > 0;
+      $('idle-fallback').hidden = hasMedia;
+      if (hasMedia) nextSlide();
+    }
+    function nextSlide() {
+      const els = [...$('slides').children];
+      if (!els.length || mode !== 'idle') return;
+      els[slideIdx]?.classList.remove('show');
+      slideIdx = (slideIdx + 1) % els.length;
+      const el = els[slideIdx], m = cfg.media[slideIdx];
+      el.classList.add('show');
+      if (el.tagName === 'VIDEO') {
+        el.currentTime = 0;
+        el.play().catch(() => {});
+        el.onended = () => nextSlide();
+        if (m.duration) slideTimer = setTimeout(nextSlide, m.duration * 1000);
+        else if (els.length === 1) el.loop = true;
+      } else {
+        slideTimer = setTimeout(nextSlide, (m.duration || Number(cfg.settings.slide_seconds) || 6) * 1000);
+      }
+    }
+    async function loadCfg() {
+      try { cfg = await API.get('/public/display'); } catch { return setTimeout(loadCfg, 5000); }
+      const s = cfg.settings;
+      window.CUR = s.currency || '$';
+      $('idle-name').textContent = s.store_name || 'SwiftPOS';
+      $('idle-welcome').textContent = s.display_welcome || '';
+      $('idle-logo').hidden = !s.receipt_logo;
+      if (s.receipt_logo) $('idle-logo').src = '/uploads/' + encodeURIComponent(s.receipt_logo);
+      $('slides').innerHTML = cfg.media.map(m => m.mime.startsWith('video/')
+        ? `<video src="/uploads/${encodeURIComponent(m.filename)}" muted playsinline preload="auto"></video>`
+        : `<img src="/uploads/${encodeURIComponent(m.filename)}" alt="">`).join('');
+      slideIdx = -1;
+      if (mode === 'idle') startSlides();
+    }
+
+    // ----- Active checkout -----
+    function renderCart(c) {
+      const list = c.items || [];
+      $('item-list').innerHTML = list.map((i, n) => `
+        <div class="it ${n >= prevCount - 1 && list.length > prevCount ? 'fresh' : ''}">
+          <span class="q">${i.qty}×</span>
+          <span>${i.image ? `<img src="/uploads/${encodeURIComponent(i.image)}" alt="">` : ''}${esc(i.name)}<small class="num">${money(i.price)} each</small></span>
+          <span class="num">${money(i.line)}</span>
+        </div>`).join('');
+      prevCount = list.length;
+      $('d-sub').textContent = money(c.subtotal);
+      $('d-disc-row').hidden = !(c.discount > 0);
+      $('d-disc').textContent = '-' + money(c.discount);
+      $('d-redeem-row').hidden = !(c.redeemValue > 0);
+      $('d-redeem-l').textContent = `Points redeemed (${c.redeemPoints || 0})`;
+      $('d-redeem').textContent = '-' + money(c.redeemValue);
+      $('d-hello').hidden = !c.customer;
+      if (c.customer) $('d-hello').innerHTML = `Hi, ${esc(c.customer.name.split(' ')[0])}!${c.customer.loyalty ? ` You have <b>${c.customer.points} points</b>.` : ''}`;
+      $('d-tax-l').textContent = c.taxLabel || 'Tax';
+      $('d-tax').textContent = money(c.tax);
+      $('d-total').textContent = money(c.total);
+      $('items').scrollTop = $('items').scrollHeight;
+    }
+
+    socket.on('connect', () => socket.emit('display:join', REG));
+    socket.on('cart:update', c => {
+      lastCart = c || { items: [] };
+      if (c?.currency) window.CUR = c.currency;
+      if (mode === 'thanks') return;               // keep the thank-you screen up for its full 5 seconds
+      if (lastCart.items?.length) { renderCart(lastCart); show('active'); }
+      else { prevCount = 0; show('idle'); }
+    });
+    socket.on('sale:complete', p => {
+      clearTimeout(thanksTimer);
+      $('thanks-msg').textContent = cfg.settings.display_thanks || 'Thank you!';
+      $('thanks-chg').innerHTML = p.method === 'cash'
+        ? `Your change<b>${esc(money(p.change))}</b>`
+        : `Paid ${esc(money(p.total))} by ${esc(p.method)}`;
+      $('thanks-pts').textContent = p.customer && p.customer.earned ? `You earned ${p.customer.earned} points. New balance: ${p.customer.points}.` : '';
+      prevCount = 0;
+      show('thanks');
+      thanksTimer = setTimeout(() => {
+        mode = '';
+        if (lastCart.items?.length) { renderCart(lastCart); show('active'); } else show('idle');
+      }, 5000);
+    });
+    socket.on('media:changed', loadCfg);
+
+    // Full screen on first tap (browsers require a user gesture); show pointer briefly when the mouse moves.
+    document.addEventListener('click', () => { document.documentElement.requestFullscreen?.().catch(() => {}); $('hint').style.opacity = 0; });
+    let ptr; document.addEventListener('mousemove', () => { document.body.classList.add('pointer'); clearTimeout(ptr); ptr = setTimeout(() => document.body.classList.remove('pointer'), 2000); });
+    setTimeout(() => { $('hint').style.opacity = 0; }, 6000);
+    loadCfg();
+  </script>
+</body>
+</html>

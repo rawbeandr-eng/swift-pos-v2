@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SwiftPOS — Back office</title>
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">Swift<b>POS</b></div>
+    <span class="muted">Back office</span>
+    <div class="spacer"></div>
+    <a class="btn sm" href="/pos.html" id="btn-pos" hidden>Register</a>
+    <span class="chip" id="who"></span>
+    <button class="btn sm ghost" onclick="API.logout()">Sign out</button>
+  </header>
+  <div class="admin">
+    <nav class="side" id="side" aria-label="Back office sections"></nav>
+    <main class="view" id="view"></main>
+  </div>
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/js/common.js"></script>
+  <script src="/js/transactions.js"></script>
+  <script src="/js/receipt-render.js"></script>
+  <script src="/js/admin.js"></script>
+</body>
+</html>

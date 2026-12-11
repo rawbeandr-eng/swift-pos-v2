@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SwiftPOS — Register</title>
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">Swift<b>POS</b></div>
+    <button class="chip" id="reg-label" title="Change register number for this device">Register 1</button>
+    <span class="chip" id="conn">Connecting…</span>
+    <div class="spacer"></div>
+    <button class="btn sm" id="btn-tx">Transactions</button>
+    <button class="btn sm" id="btn-display">Open customer display</button>
+    <a class="btn sm" href="/clock.html" target="_blank">Time clock</a>
+    <a class="btn sm" href="/admin.html" id="btn-admin" hidden>Back office</a>
+    <span class="chip" id="who"></span>
+    <button class="btn sm ghost" onclick="API.logout()">Sign out</button>
+  </header>
+
+  <main class="pos">
+    <section class="pos-left">
+      <div class="row">
+        <input class="inp grow" id="search" placeholder="Scan a barcode or search by name / SKU  (F2)" autocomplete="off" autofocus>
+      </div>
+      <div class="cats" id="cats"></div>
+      <div class="grid" id="grid"></div>
+    </section>
+
+    <aside class="pos-right">
+      <div class="cart-head">
+        <strong>Current sale</strong><span class="tag" id="count">0</span>
+        <div class="spacer grow"></div>
+        <button class="btn sm" id="btn-cust">Customer</button>
+        <button class="btn sm" id="btn-holds">Held (<span id="hold-count">0</span>)</button>
+        <button class="btn sm" id="btn-hold">Hold</button>
+        <button class="btn sm danger" id="btn-clear">Clear</button>
+      </div>
+      <div class="cart" id="cart"></div>
+      <div class="cust-chip" id="cust-chip" hidden></div>
+      <div class="cart-foot">
+        <div class="row">
+          <input class="inp grow" id="disc-v" type="number" min="0" step="0.01" placeholder="Discount">
+          <select class="inp" id="disc-t" style="width:110px"><option value="pct">% off</option><option value="fixed">Amount off</option></select>
+        </div>
+        <input class="inp" id="note" placeholder="Order note (optional)">
+        <div class="line"><span>Subtotal</span><span class="num" id="t-sub">$0.00</span></div>
+        <div class="line"><span>Discount</span><span class="num" id="t-disc">-$0.00</span></div>
+        <div class="line" id="t-redeem-row" hidden><span id="t-redeem-l">Points redeemed</span><span class="num" id="t-redeem"></span></div>
+        <div class="line"><span id="t-tax-l">Tax</span><span class="num" id="t-tax">$0.00</span></div>
+        <div class="line total"><span>Total</span><span id="t-total">$0.00</span></div>
+        <div class="row">
+          <button class="btn grow" id="btn-last">Last receipt</button>
+          <button class="btn grow" id="btn-drawer" title="Open the cash drawer without a sale (logged)">Open drawer</button>
+          <button class="btn grow danger" id="btn-void">Remove last item</button>
+        </div>
+        <button class="btn primary lg block" id="btn-pay">Take payment (F12)</button>
+      </div>
+    </aside>
+  </main>
+
+  <div class="overlay" id="pay" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="pay-title">
+      <h2 id="pay-title">Total due <span id="pay-total" class="num"></span></h2>
+      <div class="methods">
+        <button class="method on" data-m="cash">Cash</button>
+        <button class="method" data-m="card">Card</button>
+        <button class="method" data-m="mobile">Mobile</button>
+      </div>
+      <div id="redeem-box" class="panel" style="margin-bottom:14px;padding:12px" hidden>
+        <label class="field" style="margin-bottom:6px"><span id="redeem-label">Redeem loyalty points</span>
+          <div class="row"><input class="inp grow num" id="redeem" type="number" min="0" step="1" placeholder="0"><button type="button" class="btn sm" id="redeem-max">Use max</button></div></label>
+        <div class="muted" id="redeem-hint"></div>
+      </div>
+      <div id="cash-box">
+        <label class="field"><span>Cash tendered</span><input class="inp num" id="tendered" type="number" step="0.01" min="0" style="font-size:22px"></label>
+        <div class="quick" id="quick"></div>
+        <div class="muted" style="text-align:center">Change due</div>
+        <div class="change num" id="change">$0.00</div>
+      </div>
+      <p class="muted" id="card-box" hidden>Run the card on your terminal, then complete the sale here.</p>
+      <div class="modal-foot">
+        <button class="btn ghost" id="pay-cancel">Cancel</button>
+        <button class="btn primary" id="pay-ok">Complete sale</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/js/common.js"></script>
+  <script src="/js/transactions.js"></script>
+  <script src="/js/pos.js"></script>
+</body>
+</html>
