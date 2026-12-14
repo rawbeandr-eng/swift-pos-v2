@@ -21,7 +21,7 @@ async function start({ port = Number(process.env.PORT) || 3000, host = process.e
     const dup = /UNIQUE constraint failed: \w+\.(\w+)/.exec(err.message || '');
     if (dup) return res.status(409).json({ error: `That ${dup[1].replace('_hash', '').replace('_', ' ')} is already in use.` });
     if (!err.expose) console.error(err);
-    res.status(err.status || 500).json({ error: err.expose ? err.message : 'Something went wrong on the server. Check the server log.' });
+    res.status(err.status || 500).json({ error: err.expose ? err.message : 'Something went wrong on the server. Check the server log.', ...(err.expose ? err.info : {}) });
   });
   realtime.attach(io);
 

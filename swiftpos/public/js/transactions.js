@@ -51,7 +51,8 @@ async function openTransaction(id, onChange) {
       <div><small>Date</small><b>${dt(s.created_at)}</b></div><div><small>Cashier</small><b>${esc(s.cashier)}</b></div>
       <div><small>Register</small><b>${esc(s.register_id)}</b></div><div><small>Payment</small><b>${esc(s.method)}</b></div>
       <div><small>Customer</small><b>${esc(s.customer_name || 'Walk-in')}</b>${customer ? `<small>${customer.points} points now</small>` : ''}</div>
-      ${s.customer_id ? `<div><small>Points</small><b>+${s.points_earned || 0} / −${s.points_redeemed || 0}</b></div>` : ''}
+      ${s.customer_id ? `<div><small>Points</small><b>+${s.points_earned || 0} / −${s.points_redeemed || 0}</b>${s.redeem_auth ? `<small>authorized by ${esc(s.redeem_auth)}</small>` : ''}</div>` : ''}
+      ${s.age_min ? `<div><small>Age check</small><b>${s.age_min}+ verified</b><small>by ${esc(s.age_verified_by)} (${s.age_method === 'dob' ? 'date of birth' : 'ID'})</small></div>` : ''}
     </div>
     <div class="tbl-wrap"><table><thead><tr><th>Item</th><th>SKU</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Total</th></tr></thead><tbody>
       ${items.map(i => `<tr><td>${esc(i.name)}${i.taxable ? '' : ' <span class="tag">No tax</span>'}${i.category ? `<div class="muted" style="font-size:11px">${esc(i.category)}</div>` : ''}</td>
@@ -59,9 +60,9 @@ async function openTransaction(id, onChange) {
     </tbody></table></div>
     <div style="margin-top:12px;display:flex;flex-direction:column;gap:4px">
       ${line('Subtotal', money(s.subtotal))}${s.discount > 0 ? line('Discount', '-' + money(s.discount)) : ''}
-      ${s.redeem_value > 0 ? line(`Points redeemed (${s.points_redeemed})`, '-' + money(s.redeem_value)) : ''}
       ${line('Tax', money(s.tax))}${line('Total', money(s.total), 'total')}
-      ${line('Tendered', money(s.tendered))}${line('Change', money(s.change_due))}
+      ${s.redeem_value > 0 ? line(`Paid with points (${s.points_redeemed})`, money(s.redeem_value)) : ''}
+      ${s.method === 'cash' ? line('Cash tendered', money(s.tendered)) + line('Change', money(s.change_due)) : s.method !== 'loyalty' ? line('Charged to ' + s.method, money(s.total - s.redeem_value)) : ''}
     </div>
     ${s.note ? `<p class="muted" style="margin-top:10px">Note: ${esc(s.note)}</p>` : ''}
     <div class="modal-foot">

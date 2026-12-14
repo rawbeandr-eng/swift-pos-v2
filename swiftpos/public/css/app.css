@@ -125,6 +125,9 @@ tr.click { cursor: pointer; } tr.click:hover td { background: var(--s2); }
 .methods { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
 .method { padding: 14px 6px; border-radius: 10px; border: 2px solid var(--line); background: var(--s2); color: var(--text); font: 700 13px var(--fb); cursor: pointer; }
 .method.on { border-color: var(--accent); background: var(--accent-dim); }
+.methods.four { grid-template-columns: repeat(4, 1fr); }
+.methods.four .method { font-size: 12px; padding: 14px 4px; }
+.age-badge { position: absolute; top: 8px; right: 8px; background: var(--orange); color: #190b00; font: 700 11px var(--fm); padding: 2px 6px; border-radius: 5px; }
 .quick { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
 .change { font-family: var(--fh); font-size: 40px; color: var(--green); text-align: center; }
 

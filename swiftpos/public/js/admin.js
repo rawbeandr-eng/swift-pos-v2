@@ -9,6 +9,8 @@ const SECTIONS = [
   ['transactions', 'Transactions', ['sales', 'reports'], v => mountTransactions(v, { title: 'Transactions', range: 'week' })],
   ['customers', 'Customers & loyalty', ['customers'], customersView],
   ['products', 'Products & inventory', ['products'], productsView],
+  ['categories', 'Categories & age limits', ['products'], categoriesView],
+  ['shifts', 'Shifts & reports', ['reports'], shiftsView],
   ['employees', 'Employees & roles', ['users'], employees],
   ['time', 'Time & payroll', ['timeclock'], timeView],
   ['media', 'Display slideshow', ['media'], mediaView],
@@ -74,11 +76,19 @@ async function dashboard(v) {
 
 // ---------- Products ----------
 const PRODUCT_FIELDS = [
-  { k: 'name', label: 'Name', required: true }, { k: 'sku', label: 'SKU / barcode' }, { k: 'category', label: 'Category', value: 'General' },
+  { k: 'name', label: 'Name', required: true }, { k: 'sku', label: 'SKU / barcode' },
   { k: 'price', label: 'Price', type: 'number', step: '0.01', min: '0', required: true }, { k: 'cost', label: 'Cost (optional)', type: 'number', step: '0.01', min: '0' },
   { k: 'stock', label: 'Stock on hand', type: 'number', step: 'any', value: 0 }, { k: 'low_stock', label: 'Low-stock alert at', type: 'number', step: 'any', value: 5 },
   { k: 'image', label: 'Product image (PNG, JPG or WebP, shows on the register and customer display)', type: 'image' },
   { k: 'emoji', label: 'Icon when there is no image (emoji)', value: '📦' }, { k: 'taxable', label: 'Taxable', type: 'checkbox', value: 1 }, { k: 'active', label: 'Available for sale', type: 'checkbox', value: 1 },
+];
+// The category field is a dropdown of existing categories, with a box to create a new one on the fly.
+const productFormFields = cats => [
+  PRODUCT_FIELDS[0], PRODUCT_FIELDS[1],
+  { k: 'category', label: 'Category', type: 'select', options: cats.map(c => [c.name, c.name + (c.min_age ? ` (${c.min_age}+ ID check)` : '')]) },
+  { k: 'new_category', label: 'Or create a new category (leave blank to use the one above)', placeholder: 'e.g. Alcohol' },
+  ...PRODUCT_FIELDS.slice(2),
+  { k: 'min_age', label: 'Minimum age for this item only (0 = follow its category)', type: 'number', min: '0', step: '1', value: 0 },
 ];
 async function productsView(v) {
   v.innerHTML = `<div class="row"><h1 class="grow">Products & inventory</h1><select class="inp" id="pcat" style="width:auto"></select><input class="inp" id="pq" placeholder="Search name, SKU or category" style="width:240px">
@@ -104,7 +114,9 @@ async function productsView(v) {
   $('pcat').onchange = draw;
   window.editProduct = async id => {
     const p = rows.find(x => x.id === id);
-    const val = await formModal(p ? 'Edit product' : 'Add product', PRODUCT_FIELDS, p || { category: $('pcat').value || 'General' });
+    const cats = await API.get('/categories');
+    if (!cats.length) cats.push({ name: 'General', min_age: 0 });
+    const val = await formModal(p ? 'Edit product' : 'Add product', productFormFields(cats), p || { category: $('pcat').value || cats[0].name });
     if (!val) return;
     const { image, image__remove, ...fields } = val;
     const saved = await attempt(() => (p ? API.put('/products/' + id, fields) : API.post('/products', fields)));
@@ -138,7 +150,9 @@ async function productsView(v) {
 // ---------- Customers & loyalty ----------
 const CUSTOMER_FIELDS = [
   { k: 'name', label: 'Full name', required: true }, { k: 'phone', label: 'Phone', type: 'tel' }, { k: 'email', label: 'Email', type: 'email' },
-  { k: 'birthday', label: 'Birthday', type: 'date' }, { k: 'notes', label: 'Notes', type: 'textarea' },
+  { k: 'birthday', label: 'Birthday', type: 'date' },
+  { k: 'pin', label: 'Loyalty PIN, 4 to 8 digits (the customer enters it to spend points)', type: 'password', inputmode: 'numeric', pattern: '\\d{4,8}', autocomplete: 'new-password' },
+  { k: 'notes', label: 'Notes', type: 'textarea' },
 ];
 async function customersView(v) {
   v.innerHTML = `<div class="row"><h1 class="grow">Customers & loyalty</h1><input class="inp" id="cq" type="search" placeholder="Search name, phone or email" style="width:240px">
@@ -177,7 +191,8 @@ async function customerProfile(id, onChange) {
     <div class="kv"><div><small>Points balance</small><b>${c.points}</b><small>worth ${money(c.points * (Number(settings.point_value) || 0))}</small></div>
       <div><small>Visits</small><b>${c.visits}</b></div><div><small>Total spent</small><b class="num">${money(c.total_spent)}</b></div>
       <div><small>Average spend</small><b class="num">${money(c.visits ? c.total_spent / c.visits : 0)}</b></div>
-      <div><small>Last visit</small><b>${c.last_visit ? new Date(c.last_visit).toLocaleDateString() : '—'}</b></div></div>
+      <div><small>Last visit</small><b>${c.last_visit ? new Date(c.last_visit).toLocaleDateString() : '—'}</b></div>
+      <div><small>Loyalty PIN</small><b>${c.has_pin ? 'Set' : 'Not set'}</b></div></div>
     ${d.favorites.length ? `<p class="muted" style="margin-bottom:14px">Favorite items: ${d.favorites.map(f => `${esc(f.name)} (${f.qty})`).join(', ')}</p>` : ''}
     <div class="split">
       <div><h3 style="margin-bottom:8px">Purchase history</h3><div id="ph">${txTable(d.sales, 'No purchases yet.')}</div></div>
@@ -195,8 +210,11 @@ async function customerProfile(id, onChange) {
     if (val && await attempt(() => API.post(`/customers/${id}/points`, val), 'Points updated')) reopen();
   };
   el.querySelector('[data-edit]').onclick = async () => {
-    const val = await formModal('Edit customer', CUSTOMER_FIELDS, c);
-    if (val && await attempt(() => API.put('/customers/' + id, val), 'Customer saved')) reopen();
+    const fields = c.has_pin ? [...CUSTOMER_FIELDS, { k: 'remove_pin', label: 'Remove their loyalty PIN', type: 'checkbox' }] : CUSTOMER_FIELDS;
+    const val = await formModal('Edit customer', fields.map(f => (f.k === 'pin' && c.has_pin ? { ...f, label: 'New loyalty PIN (leave blank to keep the current one)' } : f)), { ...c, pin: '' });
+    if (!val) return;
+    if (val.remove_pin) val.pin = ''; else if (!val.pin) delete val.pin;
+    if (await attempt(() => API.put('/customers/' + id, val), 'Customer saved')) reopen();
   };
   el.querySelector('[data-del]').onclick = async () => {
     if (!await confirmBox(`Delete ${c.name}?`, 'Their points history is removed. Past receipts keep the name but are no longer linked to a profile.', 'Delete customer')) return;
@@ -347,11 +365,12 @@ const SETTINGS_PANELS = [
     { k: 'receipt_font', label: 'Preview font size (px)', type: 'number', min: '8' },
     { k: 'receipt_code', label: 'Code for returns lookup', type: 'select', options: [['qrcode', 'QR code'], ['code128', 'Barcode (Code 128)'], ['none', 'None']] },
     { type: 'note', html: 'Choose which parts print in “Receipt layout” below.' }]],
-  ['Loyalty', [{ k: 'loyalty_enabled', label: 'Customers earn and redeem points', type: 'checkbox' },
-    { k: 'points_per_unit', label: 'Points earned per 1 unit of currency spent', type: 'number', min: '0', step: '0.01' },
-    { k: 'point_value', label: 'Value of 1 point when redeemed', type: 'number', min: '0', step: '0.001' },
-    { k: 'min_redeem', label: 'Minimum points per redemption', type: 'number', min: '0', step: '1' },
-    { type: 'note', html: 'Example: 1 point per $1 and $0.01 per point gives 1% back. Points are earned on the amount paid after discounts and tax.' }]],
+  ['Loyalty', [{ k: 'loyalty_enabled', label: 'Customers earn points and can pay with them', type: 'checkbox' },
+    { k: 'points_per_unit', label: 'Earning: points awarded for every 1.00 of currency paid', type: 'number', min: '0', step: '0.01' },
+    { k: 'redeem_points', label: 'Spending: this many points…', type: 'number', min: '1', step: '1' },
+    { k: 'redeem_dollars', label: '…are worth this much money', type: 'number', min: '0.01', step: '0.01' },
+    { k: 'min_redeem', label: 'Minimum points a customer must use at once', type: 'number', min: '0', step: '1' },
+    { type: 'note', html: '<strong id="loy-example"></strong><br>Points are earned on what the customer actually pays (after discounts, tax and any points used). Spending points always needs the customer\'s PIN, the last 4 digits of their phone, or the cashier confirming identity.' }]],
   ['Printing', [{ k: 'printer_ip', label: 'Network thermal printer IP (blank = use print dialog)', placeholder: '192.168.1.50' },
     { k: 'printer_port', label: 'Printer port', type: 'number' }, { k: 'auto_print', label: 'Print automatically after every sale', type: 'checkbox' },
     { k: 'open_drawer', label: 'Also open a drawer plugged into the network receipt printer on cash sales', type: 'checkbox' }, { k: 'desktop_printer', label: 'Desktop app: printer for silent printing (blank = system default)' }]],
@@ -360,11 +379,15 @@ const SETTINGS_PANELS = [
     { k: 'drawer_when', label: 'Open the drawer', type: 'select', options: [['all', 'After every sale'], ['cash', 'After cash sales only'], ['off', 'Never automatically (button only)']] },
     { k: 'drawer_register', label: 'Register number this drawer is attached to', placeholder: '1' },
     { k: 'drawer_baud', label: 'Baud rate', type: 'select', options: ['9600', '19200', '38400', '57600', '115200', '4800', '2400'] },
-    { k: 'drawer_command', label: 'Open command (hex bytes)', placeholder: '1B 70 00 19 FA' },
+    { k: 'drawer_signal', label: 'How the drawer is triggered', type: 'select', options: [['bytes', 'Send open command (most drawers)'], ['dtr', 'Pulse DTR line'], ['rts', 'Pulse RTS line'], ['both', 'Pulse DTR + RTS']] },
+    { k: 'drawer_command', label: 'Open command (hex bytes, used with "Send open command")', placeholder: '1B 70 00 19 FA' },
     { type: 'note', html: '<button type="button" class="btn sm" id="drawer-test">Test drawer now</button> <span id="drawer-result" class="muted"></span>' }]],
   ['Customer display', [{ k: 'display_welcome', label: 'Welcome text (shown when there are no slides)' }, { k: 'display_thanks', label: 'Thank-you message after a sale' },
     { k: 'slide_seconds', label: 'Default seconds per image', type: 'number', min: '2' }]],
   ['Payroll', [{ k: 'overtime_after', label: 'Overtime after this many hours per week', type: 'number', min: '0', step: '0.5' }]],
+  ['Shifts', [{ k: 'require_shift', label: 'Cashiers must start a shift before taking payments', type: 'checkbox' },
+    { k: 'default_float', label: 'Suggested starting cash', type: 'number', min: '0', step: '0.01' },
+    { k: 'shift_kick', label: 'Open the cash drawer when a shift starts and for cash in/out', type: 'checkbox' }]],
 ];
 async function settingsView(v) {
   settings = await API.get('/settings');
@@ -392,6 +415,14 @@ async function settingsView(v) {
     const inp = v.querySelector('[name=desktop_printer]');
     inp.outerHTML = `<select class="inp" name="desktop_printer"><option value="">System default</option>${printers.map(p => `<option ${p.name === settings.desktop_printer ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>`;
   }
+  const loyForm = v.querySelector('form[data-i="3"]');
+  const loyEx = () => {
+    const f = loyForm.elements, cur = settings.currency || '$';
+    const earn = Number(f.points_per_unit.value) || 0, pts = Number(f.redeem_points.value) || 1, dol = Number(f.redeem_dollars.value) || 0;
+    const back = earn && dol ? (earn * dol / pts * 100).toFixed(1) : '0';
+    $('loy-example').textContent = `A ${cur}50.00 purchase earns ${Math.floor(50 * earn)} points. ${pts} points = ${cur}${dol.toFixed(2)}. That returns about ${back}% of spend as rewards.`;
+  };
+  loyForm.addEventListener('input', loyEx); loyEx();
   if (!$('receipt-css')) document.head.insertAdjacentHTML('beforeend', `<style id="receipt-css">${RECEIPT_CSS}</style>`);
   const receiptForm = v.querySelector('form[data-i="2"]');
   const preview = () => {
@@ -440,7 +471,7 @@ async function settingsView(v) {
   $('drawer-test').onclick = async () => {
     $('drawer-result').textContent = 'Sending…';
     try {
-      await API.post('/drawer/test', { port: drawerForm.elements.drawer_port.value, baud: drawerForm.elements.drawer_baud.value, command: drawerForm.elements.drawer_command.value });
+      await API.post('/drawer/test', { port: drawerForm.elements.drawer_port.value, baud: drawerForm.elements.drawer_baud.value, command: drawerForm.elements.drawer_command.value, signal: drawerForm.elements.drawer_signal.value });
       $('drawer-result').textContent = 'Command sent. Did the drawer open? If yes, save these settings.';
       $('drawer-result').style.color = 'var(--green)';
     } catch (e) { $('drawer-result').textContent = e.message; $('drawer-result').style.color = 'var(--red)'; }
@@ -450,7 +481,7 @@ async function settingsView(v) {
   const loadDrawerLog = () => attempt(async () => {
     const log = await API.get('/drawer/log');
     $('drawer-log').innerHTML = tbl(['Time', 'Register', 'By', 'Reason', 'Result'], log.map(l => [dt(l.created_at), esc(l.register_id), esc(l.user_name || ''), esc(l.reason),
-      l.ok ? '<span class="tag ok">Opened</span>' : `<span class="tag bad" title="${esc(l.error)}">Failed</span>`]), 'The drawer has not been opened yet.');
+      l.ok ? '<span class="tag ok">Opened</span>' : `<span class="tag ${/skipped/.test(l.reason) ? 'warn' : 'bad'}">${/skipped/.test(l.reason) ? 'Skipped' : 'Failed'}</span><div class="muted" style="font-size:11px;max-width:340px">${esc(l.error)}</div>`]), 'The drawer has not been opened yet.');
   });
   loadDrawerLog();
   $('backup').onclick = () => attempt(async () => {
@@ -458,6 +489,109 @@ async function settingsView(v) {
     const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `swiftpos-backup-${new Date().toISOString().slice(0, 10)}.sqlite` });
     a.click(); URL.revokeObjectURL(a.href);
   });
+}
+
+// ---------- Categories & age limits ----------
+async function categoriesView(v) {
+  v.innerHTML = `<div class="row"><h1 class="grow">Categories & age limits</h1><button class="btn primary sm" id="cadd">Add category</button></div>
+    <p class="muted">Set a minimum age on a category (for example 21 for alcohol and tobacco, 18 for lottery or knives). When a cashier adds anything from that category, the register stops and asks them to check ID before the sale can continue. The check is recorded on the receipt record, with who verified it. You can also set a minimum age on a single product.</p>
+    <div id="catlist"></div>`;
+  let rows = [];
+  const load = async () => {
+    rows = await API.get('/categories');
+    $('catlist').innerHTML = tbl(['Category', 'Age limit', 'r:Products', ''], rows.map((c, i) => [`<strong>${esc(c.name)}</strong>`,
+      c.min_age ? `<span class="tag warn">${c.min_age}+ ID check</span>` : '<span class="muted">None</span>', c.products,
+      `<button class="btn sm" onclick="editCategory(${i})">Edit</button> <button class="btn sm danger" onclick="delCategory(${i})">Delete</button>`]), 'No categories yet.');
+  };
+  const form = c => formModal(c ? 'Edit category' : 'Add category', [
+    { k: 'name', label: 'Category name', required: true },
+    { k: 'min_age', label: 'Minimum customer age (0 = no age limit)', type: 'number', min: '0', max: '99', step: '1', required: true },
+    { type: 'note', html: 'Common limits: <strong>21</strong> for alcohol and tobacco, <strong>18</strong> for lottery, vapes or knives. The register will require an ID check for every item in this category.' },
+  ], c ? { name: c.name, min_age: c.min_age } : { min_age: 0 }, 'Save');
+  window.editCategory = async i => {
+    const c = rows[i], val = await form(c);
+    if (val && await attempt(() => API.put('/categories/' + encodeURIComponent(c.name), val), 'Category saved')) load();
+  };
+  window.delCategory = async i => {
+    if (await confirmBox(`Delete "${rows[i].name}"?`, 'Only empty categories can be deleted.', 'Delete')) { await attempt(() => API.del('/categories/' + encodeURIComponent(rows[i].name)), 'Category deleted'); load(); }
+  };
+  $('cadd').onclick = async () => { const val = await form(null); if (val && await attempt(() => API.post('/categories', val), 'Category added')) load(); };
+  await load();
+}
+
+// ---------- Shifts & reports ----------
+async function shiftsView(v) {
+  const today = new Date(); today.setMinutes(today.getMinutes() - today.getTimezoneOffset());
+  v.innerHTML = `<div class="row"><h1 class="grow">Shifts & reports</h1></div>
+    <div class="panel row"><strong>Daily report</strong><input type="date" class="inp" id="day-d" value="${today.toISOString().slice(0, 10)}" style="width:auto">
+      <button class="btn primary sm" id="day-dl">Download day report (PDF)</button><span class="muted">All registers, all employees for that date.</span></div>
+    <div class="row">${rangeCtl('shr', 'week')}<select class="inp" id="sh-emp" style="width:auto"><option value="">All employees</option></select>
+      <input class="inp" id="sh-q" type="search" placeholder="Search employee name" style="width:200px">
+      <input class="inp" id="sh-reg" placeholder="Register" style="width:100px">
+      <select class="inp" id="sh-status" style="width:auto"><option value="">Open and closed</option><option value="closed">Closed</option><option value="open">Open now</option></select>
+      <button class="btn sm" id="sh-csv">Export CSV</button></div>
+    <div id="sh-list"></div>`;
+  let rows = [], timer;
+  const people = await API.get('/shifts/people');
+  $('sh-emp').innerHTML += people.map(p => `<option value="${p.user_id}">${esc(p.user_name)}</option>`).join('');
+  const varCell = s => (s.status === 'open' ? '<span class="tag warn">Open</span>' : s.variance == null ? '—' :
+    s.variance === 0 ? '<span class="tag ok">Balanced</span>' : `<span style="color:var(--red)">${s.variance > 0 ? 'Over ' : 'Short '}${money(Math.abs(s.variance))}</span>`);
+  const load = async () => {
+    const qs = new URLSearchParams(rangeQS('shr'));
+    for (const [k, id] of [['user_id', 'sh-emp'], ['q', 'sh-q'], ['register', 'sh-reg'], ['status', 'sh-status']]) if ($(id).value.trim()) qs.set(k, $(id).value.trim());
+    rows = await API.get('/shifts?' + qs);
+    const fmt = iso => (iso ? new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—');
+    $('sh-list').innerHTML = `<div class="tbl-wrap"><table><thead><tr><th>Opened</th><th>Closed</th><th>Employee</th><th>Reg</th><th class="r">Start cash</th><th class="r">Sales</th><th class="r">Expected</th><th class="r">Counted</th><th>Over / short</th><th></th></tr></thead><tbody>
+      ${rows.length ? rows.map(s => `<tr class="click" data-sh="${s.id}" tabindex="0"><td>${fmt(s.opened_at)}</td><td>${fmt(s.closed_at)}</td><td>${esc(s.user_name)}${s.closed_by && s.closed_by !== s.user_name ? `<div class="muted" style="font-size:11px">closed by ${esc(s.closed_by)}</div>` : ''}</td>
+        <td>${esc(s.register_id)}</td><td class="r num">${money(s.opening_cash)}</td><td class="r num">${money(s.sales_total || 0)}<div class="muted" style="font-size:11px">${s.sales_count || 0} sales</div></td>
+        <td class="r num">${s.expected_cash == null ? '—' : money(s.expected_cash)}</td><td class="r num">${s.counted_cash == null ? '—' : money(s.counted_cash)}</td><td>${varCell(s)}</td>
+        <td><button class="btn sm" data-pdf="${s.id}">PDF</button></td></tr>`).join('') : '<tr><td colspan="10" class="muted">No shifts match these filters.</td></tr>'}</tbody></table></div>`;
+  };
+  $('sh-list').onclick = e => {
+    const pdf = e.target.closest('[data-pdf]');
+    if (pdf) return attempt(() => downloadFile(`/shifts/${pdf.dataset.pdf}/report.pdf`, `shift-${pdf.dataset.pdf}-report.pdf`), 'Report downloaded');
+    const tr = e.target.closest('tr[data-sh]'); if (tr) shiftDetail(Number(tr.dataset.sh), load);
+  };
+  $('sh-list').onkeydown = e => { if (e.key === 'Enter') e.target.closest?.('tr[data-sh]')?.click(); };
+  $('sh-q').oninput = () => { clearTimeout(timer); timer = setTimeout(() => attempt(load), 300); };
+  ['sh-emp', 'sh-status'].forEach(id => { $(id).onchange = () => attempt(load); });
+  $('sh-reg').onchange = () => attempt(load);
+  $('day-dl').onclick = () => {
+    const d = $('day-d').value; if (!d) return toast('Pick a date.', 'e');
+    attempt(() => downloadFile(`/reports/day.pdf?${dayRange(new Date(d + 'T12:00:00').toISOString())}`, `day-report-${d}.pdf`), 'Report downloaded');
+  };
+  $('sh-csv').onclick = () => downloadCsv('shifts.csv', [['Shift', 'Register', 'Employee', 'Opened', 'Closed', 'Closed by', 'Starting cash', 'Sales', 'Sales total', 'Expected cash', 'Counted cash', 'Over/short', 'Status', 'Opening note', 'Closing note'],
+    ...rows.map(s => [s.id, s.register_id, s.user_name, s.opened_at, s.closed_at, s.closed_by, s.opening_cash, s.sales_count, s.sales_total, s.expected_cash, s.counted_cash, s.variance, s.status, s.open_note, s.close_note])]);
+  wireRange('shr', load);
+  await load();
+}
+async function shiftDetail(id, onChange) {
+  const d = await attempt(() => API.get(`/shifts/${id}/summary`));
+  if (!d) return;
+  const sh = d.shift, c = d.cash, t = d.totals;
+  const { el, close } = showModal(`
+    <div class="row"><h2 class="grow" style="margin:0">Shift #${sh.id}, register ${esc(sh.register_id)}</h2><span class="tag ${sh.status === 'open' ? 'warn' : 'ok'}">${sh.status}</span></div>
+    <p class="muted" style="margin:6px 0 14px">${esc(sh.user_name)}, ${dt(sh.opened_at)} to ${sh.closed_at ? dt(sh.closed_at) : 'now'}${sh.closed_by ? `, closed by ${esc(sh.closed_by)}` : ''}</p>
+    <div class="kv"><div><small>Starting cash</small><b class="num">${money(c.opening)}</b></div><div><small>Cash sales</small><b class="num">${money(c.cashSales)}</b></div>
+      <div><small>Paid in / out</small><b class="num">+${money(c.paidIn)} / -${money(c.paidOut)}</b></div><div><small>Expected</small><b class="num">${money(c.expected)}</b></div>
+      <div><small>Counted</small><b class="num">${c.counted == null ? '—' : money(c.counted)}</b></div>
+      <div><small>Over / short</small><b style="color:${c.variance ? 'var(--red)' : 'var(--green)'}">${c.variance == null ? '—' : c.variance === 0 ? 'Balanced' : (c.variance > 0 ? 'Over ' : 'Short ') + money(Math.abs(c.variance))}</b></div></div>
+    <div class="kv"><div><small>Sales</small><b>${t.count}</b></div><div><small>Net sales</small><b class="num">${money(t.net)}</b></div><div><small>Tax</small><b class="num">${money(t.tax)}</b></div>
+      <div><small>Discounts</small><b class="num">${money(t.discount)}</b></div><div><small>Voided</small><b>${t.voidCount} (${money(t.voidTotal)})</b></div><div><small>Paid with points</small><b class="num">${money(t.pointsPaid)}</b></div></div>
+    ${sh.open_note || sh.close_note ? `<p class="muted" style="margin-bottom:10px">${[sh.open_note && 'Opening: ' + esc(sh.open_note), sh.close_note && 'Closing: ' + esc(sh.close_note)].filter(Boolean).join('<br>')}</p>` : ''}
+    <div class="split"><div><h3 style="margin-bottom:8px">Payment methods</h3>${tbl(['Method', 'r:Sales', 'r:Total'], d.byMethod.map(m => [esc(m.method), m.count, money(m.total)]), 'No sales.')}
+      <h3 style="margin:14px 0 8px">Cash in / out</h3>${tbl(['Time', 'Reason', 'r:Amount'], d.movements.map(m => [new Date(m.created_at).toLocaleTimeString(), esc(m.reason), (m.type === 'in' ? '+' : '-') + money(m.amount)]), 'None.')}</div>
+      <div><h3 style="margin-bottom:8px">Top items</h3>${tbl(['Item', 'r:Qty', 'r:Revenue'], d.items.slice(0, 8).map(i => [esc(i.name), i.qty, money(i.revenue)]), 'No items sold.')}</div></div>
+    <h3 style="margin:14px 0 8px">Transactions</h3><div id="shtx">${txTable(d.sales.map(s => ({ ...s })), 'No transactions in this shift.')}</div>
+    <div class="modal-foot">${sh.status === 'open' ? '<button class="btn danger" data-force>Close this shift</button>' : ''}<button class="btn" data-pdf>Download PDF report</button><button class="btn primary" data-close>Close</button></div>`, 'wide');
+  el.querySelector('[data-pdf]').onclick = () => attempt(() => downloadFile(`/shifts/${id}/report.pdf`, `shift-${id}-report.pdf`), 'Report downloaded');
+  el.querySelector('#shtx').onclick = e => { const tr = e.target.closest('tr[data-sale]'); if (tr) openTransaction(Number(tr.dataset.sale)); };
+  const force = el.querySelector('[data-force]');
+  if (force) force.onclick = async () => {
+    const val = await formModal('Close shift', [{ type: 'note', html: `Expected in drawer: <strong>${money(c.expected)}</strong>. Use this only when the cashier has left without closing.` },
+      { k: 'counted_cash', label: 'Cash counted', type: 'number', step: '0.01', min: '0', required: true }, { k: 'note', label: 'Note', value: 'Closed by manager' }], {}, 'Close shift');
+    if (val && await attempt(() => API.post(`/shifts/${id}/close`, val), 'Shift closed')) { close(); onChange?.(); shiftDetail(id, onChange); }
+  };
 }
 
 // ---------- My account ----------

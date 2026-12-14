@@ -35,11 +35,21 @@ function friendly(err, port) {
   return new Error(`Couldn't open the drawer on ${port}: ${m}`);
 }
 
-function viaSerialport(path, baudRate, data) {
+// Some USB "drawer trigger" boxes open on a control-line pulse (DTR or RTS) instead of data bytes.
+const SIGNALS = { bytes: null, dtr: ['dtr'], rts: ['rts'], both: ['dtr', 'rts'] };
+
+function viaSerialport(path, baudRate, data, lines) {
   return new Promise((resolve, reject) => {
-    const sp = new SerialPort({ path, baudRate, autoOpen: false });
+    const sp = new SerialPort({ path, baudRate, autoOpen: false, hupcl: false });
     sp.open(err => {
       if (err) return reject(err);
+      if (lines) {
+        const on = Object.fromEntries(lines.map(l => [l, true])), off = Object.fromEntries(lines.map(l => [l, false]));
+        return sp.set(on, e1 => {
+          if (e1) { sp.close(() => {}); return reject(e1); }
+          setTimeout(() => sp.set(off, () => sp.close(() => resolve())), 250);
+        });
+      }
       sp.write(data, werr => {
         if (werr) { sp.close(() => {}); return reject(werr); }
         sp.drain(() => setTimeout(() => sp.close(() => resolve()), 150));
@@ -48,11 +58,13 @@ function viaSerialport(path, baudRate, data) {
   });
 }
 
-function viaPowerShell(port, baud, data) {
+function viaPowerShell(port, baud, data, lines) {
   // Port and bytes are validated above, so nothing user-typed reaches the script unchecked.
   const bytes = [...data].map(b => '0x' + b.toString(16).padStart(2, '0')).join(',');
+  const pulse = lines ? lines.map(l => `$p.${l === 'dtr' ? 'DtrEnable' : 'RtsEnable'}=$true;`).join(' ') + ' Start-Sleep -Milliseconds 250; ' +
+    lines.map(l => `$p.${l === 'dtr' ? 'DtrEnable' : 'RtsEnable'}=$false;`).join(' ') : `$b = [byte[]](${bytes}); $p.Write($b, 0, $b.Length); Start-Sleep -Milliseconds 150;`;
   const script = `$ErrorActionPreference='Stop'; $p = New-Object System.IO.Ports.SerialPort '${port}',${baud},'None',8,'One';
-    $p.Open(); $b = [byte[]](${bytes}); $p.Write($b, 0, $b.Length); Start-Sleep -Milliseconds 150; $p.Close()`;
+    $p.Open(); ${pulse} $p.Close()`;
   return new Promise((resolve, reject) => {
     const ps = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { windowsHide: true });
     let errText = '';
@@ -70,12 +82,14 @@ function viaDevice(port, baud, data) {
 
 let queue = Promise.resolve(); // one drawer command at a time, even if two sales finish together
 
-function openDrawer({ port, baud, command }) {
+function openDrawer({ port, baud, command, signal }) {
   const run = async () => {
-    const p = validPort(port), b = Number(baud) || 9600, data = parseCommand(command);
+    const p = validPort(port), b = Number(baud) || 9600, lines = SIGNALS[signal] || null;
+    const data = lines ? null : parseCommand(command);
     try {
-      if (SerialPort) await withTimeout(viaSerialport(p, b, data), 4000, p);
-      else if (process.platform === 'win32') await withTimeout(viaPowerShell(p, b, data), 10000, p);
+      if (SerialPort) await withTimeout(viaSerialport(p, b, data, lines), 4000, p);
+      else if (process.platform === 'win32') await withTimeout(viaPowerShell(p, b, data, lines), 10000, p);
+      else if (lines) throw new Error('DTR/RTS pulses need the serialport package. Run npm install.');
       else viaDevice(p, b, data);
     } catch (e) { throw /didn't respond|isn't a serial|Choose the/.test(e.message) ? e : friendly(e, p); }
   };

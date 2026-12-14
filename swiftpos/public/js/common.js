@@ -170,3 +170,17 @@ function wireRange(id, cb) {
   $(id).onchange = () => { const c = $(id).value === 'custom'; $(id + '-f').hidden = $(id + '-t').hidden = !c; if (!c) attempt(cb); };
   $(id + '-f').onchange = $(id + '-t').onchange = () => { if ($(id + '-f').value && $(id + '-t').value) attempt(cb); };
 }
+
+// Download a file from the API (PDFs, backups) with the sign-in token attached.
+async function downloadFile(apiPath, filename) {
+  const blob = await API.get(apiPath);
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: filename });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+// Query-string range covering the whole local calendar day of an ISO timestamp.
+function dayRange(iso) {
+  const d = new Date(iso); d.setHours(0, 0, 0, 0);
+  const e = new Date(d); e.setDate(d.getDate() + 1);
+  return `from=${d.toISOString()}&to=${e.toISOString()}&label=${encodeURIComponent(d.toLocaleDateString([], { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }))}`;
+}

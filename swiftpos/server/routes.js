@@ -12,13 +12,22 @@ const { auth, sign, permsFor } = require('./auth');
 const { buildReceipt, printNetwork } = require('./receipt');
 const { carts, regId } = require('./realtime');
 const drawer = require('./drawer');
+const reports = require('./reports');
+const openShift = register => get("SELECT * FROM shifts WHERE register_id=? AND status='open' ORDER BY id DESC LIMIT 1", [register]);
 
 // Opens the serial cash drawer and records every attempt (who, why, success) for cash accountability.
 async function kickDrawer(s, register, reason, userName, saleId) {
-  if (!s.drawer_port) return { skipped: true, reason: 'No cash drawer port set in Settings.' };
-  if (String(s.drawer_register || '1') !== String(register)) return { skipped: true, reason: `The drawer belongs to register ${s.drawer_register}.` };
-  let error = null;
-  try { await drawer.openDrawer({ port: s.drawer_port, baud: s.drawer_baud, command: s.drawer_command }); }
+  let skip = null, error = null;
+  if (!s.drawer_port) skip = 'No cash drawer port is saved in Settings → Cash drawer.';
+  else if (String(s.drawer_register || '1').trim() !== String(register).trim()) {
+    skip = `This sale was on register ${register}, but the drawer is set to register ${s.drawer_register}. Make the two numbers match.`;
+  }
+  if (skip) {
+    run('INSERT INTO drawer_log(register_id,user_name,reason,sale_id,ok,error,created_at) VALUES(?,?,?,?,0,?,?)',
+      [register, userName, reason + ' (skipped)', saleId || null, skip, new Date().toISOString()]);
+    return { skipped: true, reason: skip };
+  }
+  try { await drawer.openDrawer({ port: s.drawer_port, baud: s.drawer_baud, command: s.drawer_command, signal: s.drawer_signal }); }
   catch (e) { error = e.message; }
   run('INSERT INTO drawer_log(register_id,user_name,reason,sale_id,ok,error,created_at) VALUES(?,?,?,?,?,?,?)',
     [register, userName, reason, saleId || null, error ? 0 : 1, error, new Date().toISOString()]);
@@ -26,7 +35,7 @@ async function kickDrawer(s, register, reason, userName, saleId) {
 }
 
 const r2 = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
-const fail = (status, message) => Object.assign(new Error(message), { status, expose: true });
+const fail = (status, message, info) => Object.assign(new Error(message), { status, expose: true, info });
 // Wrap handlers: returned values are sent as JSON, thrown/rejected errors go to the error handler.
 const h = fn => (req, res, next) => {
   try {
@@ -56,6 +65,7 @@ const upload = multer({
   fileFilter: (req, f, cb) => cb(null, /^(image|video)\//.test(f.mimetype)),
 });
 
+const CUSTOMER_COLS = 'id, name, phone, email, birthday, notes, points, total_spent, visits, last_visit, created_at, (pin_hash IS NOT NULL) has_pin';
 const publicUser = u => ({ id: u.id, name: u.name, username: u.username, role: u.role, permissions: permsFor(u.role), mustChange: !!u.must_change });
 function loadSale(id) {
   const sale = get('SELECT * FROM sales WHERE id=?', [id]);
@@ -63,7 +73,7 @@ function loadSale(id) {
   return {
     sale,
     items: all('SELECT * FROM sale_items WHERE sale_id=? ORDER BY id', [id]),
-    customer: sale.customer_id ? get('SELECT id, name, phone, email, points FROM customers WHERE id=?', [sale.customer_id]) || null : null,
+    customer: sale.customer_id ? get(`SELECT ${CUSTOMER_COLS} FROM customers WHERE id=?`, [sale.customer_id]) || null : null,
   };
 }
 // Points ledger: every change to a customer's balance is recorded with a reason.
@@ -119,14 +129,18 @@ module.exports = function routes(io) {
 
   // ---------- Products ----------
   api.get('/products', auth('pos', 'products'), h(req =>
-    all(`SELECT * FROM products ${req.query.all ? '' : 'WHERE active=1'} ORDER BY category, name`)));
+    all(`SELECT p.*, MAX(COALESCE(c.min_age,0), COALESCE(p.min_age,0)) age_min FROM products p LEFT JOIN categories c ON c.name=p.category
+         ${req.query.all ? '' : 'WHERE p.active=1'} ORDER BY p.category, p.name`)));
   const productFields = b => [String(b.name || '').trim(), String(b.sku || '').trim() || null, String(b.category || 'General').trim(),
     r2(b.price), r2(b.cost || 0), Number(b.stock) || 0, Number(b.low_stock ?? 5), b.taxable === false || b.taxable === 0 || b.taxable === '0' ? 0 : 1,
-    String(b.emoji || '📦').slice(0, 8), b.active === false || b.active === 0 || b.active === '0' ? 0 : 1];
+    String(b.emoji || '📦').slice(0, 8), b.active === false || b.active === 0 || b.active === '0' ? 0 : 1,
+    Number(b.min_age) > 0 ? Math.floor(Number(b.min_age)) : null];
+  const touchCategory = name => run('INSERT OR IGNORE INTO categories(name) VALUES(?)', [name]);
   api.post('/products', auth('products'), h(req => {
-    const f = productFields(req.body);
+    const f = productFields({ ...req.body, category: String(req.body.new_category || '').trim() || req.body.category });
     if (!f[0]) throw fail(400, 'Product name is required.');
-    const { id } = run('INSERT INTO products(name,sku,category,price,cost,stock,low_stock,taxable,emoji,active) VALUES(?,?,?,?,?,?,?,?,?,?)', f);
+    touchCategory(f[2]);
+    const { id } = run('INSERT INTO products(name,sku,category,price,cost,stock,low_stock,taxable,emoji,active,min_age) VALUES(?,?,?,?,?,?,?,?,?,?,?)', f);
     return get('SELECT * FROM products WHERE id=?', [id]);
   }));
   api.post('/products/import', auth('products'), h(req => {
@@ -137,15 +151,16 @@ module.exports = function routes(io) {
       if (!f[0]) return;
       const existing = f[1] && get('SELECT id FROM products WHERE sku=?', [f[1]]);
       if (existing) { run('UPDATE products SET name=?,category=?,price=?,stock=? WHERE id=?', [f[0], f[2], f[3], f[5], existing.id]); updated++; }
-      else { run('INSERT INTO products(name,sku,category,price,cost,stock,low_stock,taxable,emoji,active) VALUES(?,?,?,?,?,?,?,?,?,?)', f); added++; }
+      else { touchCategory(f[2]); run('INSERT INTO products(name,sku,category,price,cost,stock,low_stock,taxable,emoji,active,min_age) VALUES(?,?,?,?,?,?,?,?,?,?,?)', f); added++; }
     }));
     return { added, updated };
   }));
   api.put('/products/:id', auth('products'), h(req => {
     const cur = get('SELECT * FROM products WHERE id=?', [req.params.id]);
     if (!cur) throw fail(404, 'Product not found.');
-    const f = productFields({ ...cur, ...req.body });
-    run('UPDATE products SET name=?,sku=?,category=?,price=?,cost=?,stock=?,low_stock=?,taxable=?,emoji=?,active=? WHERE id=?', [...f, cur.id]);
+    const f = productFields({ ...cur, ...req.body, category: String(req.body.new_category || '').trim() || req.body.category || cur.category });
+    touchCategory(f[2]);
+    run('UPDATE products SET name=?,sku=?,category=?,price=?,cost=?,stock=?,low_stock=?,taxable=?,emoji=?,active=?,min_age=? WHERE id=?', [...f, cur.id]);
     return get('SELECT * FROM products WHERE id=?', [cur.id]);
   }));
   api.delete('/products/:id', auth('products'), h(req => {
@@ -168,16 +183,64 @@ module.exports = function routes(io) {
     return { ok: true };
   }));
 
+  // ---------- Categories (with optional minimum age) ----------
+  api.get('/categories', auth('pos', 'products'), h(() =>
+    all(`SELECT c.name, c.min_age, (SELECT COUNT(*) FROM products p WHERE p.category=c.name) products FROM categories c ORDER BY c.name`)));
+  api.post('/categories', auth('products'), h(req => {
+    const name = String(req.body.name || '').trim().slice(0, 60);
+    if (!name) throw fail(400, 'Category name is required.');
+    if (get('SELECT name FROM categories WHERE name=? COLLATE NOCASE', [name])) throw fail(409, 'That category already exists.');
+    run('INSERT INTO categories(name,min_age) VALUES(?,?)', [name, Math.max(0, Math.floor(Number(req.body.min_age) || 0))]);
+    return { ok: true };
+  }));
+  api.put('/categories/:name', auth('products'), h(req => {
+    const cur = get('SELECT * FROM categories WHERE name=?', [req.params.name]);
+    if (!cur) throw fail(404, 'Category not found.');
+    const name = String(req.body.name ?? cur.name).trim().slice(0, 60);
+    if (!name) throw fail(400, 'Category name is required.');
+    if (name !== cur.name && get('SELECT name FROM categories WHERE name=? COLLATE NOCASE', [name])) throw fail(409, 'Another category already has that name.');
+    tx(() => {
+      run('UPDATE categories SET name=?, min_age=? WHERE name=?', [name, Math.max(0, Math.floor(Number(req.body.min_age ?? cur.min_age) || 0)), cur.name]);
+      if (name !== cur.name) run('UPDATE products SET category=? WHERE category=?', [name, cur.name]);
+    });
+    return { ok: true };
+  }));
+  api.delete('/categories/:name', auth('products'), h(req => {
+    if (get('SELECT id FROM products WHERE category=? LIMIT 1', [req.params.name])) throw fail(409, 'Move or delete the products in this category first.');
+    run('DELETE FROM categories WHERE name=?', [req.params.name]);
+    return { ok: true };
+  }));
+
   // ---------- Sales ----------
+  // Loyalty points are a payment method. Spending them needs proof the customer is present and consents:
+  // their PIN if they set one, else the last 4 digits of their phone, else the cashier confirming identity.
+  function checkRedeemAuth(customer, a, ip) {
+    guard(ip);
+    a = a || {};
+    let type, ok, msg;
+    if (customer.pin_hash) { type = 'pin'; msg = 'Incorrect loyalty PIN.'; ok = a.type === 'pin' && /^\d{4,8}$/.test(String(a.value)) && db.hashPin(a.value) === customer.pin_hash; }
+    else if (customer.phone) { type = 'phone'; msg = "Those digits don't match the phone number on file."; ok = a.type === 'phone' && String(a.value).replace(/\D/g, '') === customer.phone.replace(/\D/g, '').slice(-4); }
+    else { type = 'staff'; msg = "Confirm that you've checked the customer's identity."; ok = a.type === 'staff' && a.value === true; }
+    if (!ok) { miss(ip); throw fail(403, msg, { code: 'AUTH_FAILED', auth: type }); }
+    attempts.delete(ip);
+    return type;
+  }
+  const catAge = name => get('SELECT min_age FROM categories WHERE name=?', [name])?.min_age || 0;
+
   api.post('/sales', auth('pos'), h(async req => {
-    const { items = [], discount = {}, method = 'cash', tendered, note = '' } = req.body;
+    const { items = [], discount = {}, note = '', tendered } = req.body;
+    const method = req.body.method || 'cash';
     const register = regId(req.body.register);
     if (!Array.isArray(items) || !items.length) throw fail(400, 'Add at least one item.');
-    if (!['cash', 'card', 'mobile', 'other'].includes(method)) throw fail(400, 'Choose a payment method.');
+    if (!['cash', 'card', 'mobile', 'other', 'loyalty'].includes(method)) throw fail(400, 'Choose a payment method.');
     const s = db.getSettings();
+    const m = n => s.currency + Number(n).toFixed(2);
     const customer = req.body.customer_id ? get('SELECT * FROM customers WHERE id=?', [req.body.customer_id]) : null;
     if (req.body.customer_id && !customer) throw fail(400, 'That customer no longer exists. Remove them from the sale.');
     const loyalty = s.loyalty_enabled === '1';
+    const shift = openShift(register);
+    if (!shift && s.require_shift === '1') throw fail(409, `Start a shift on register ${register} before taking payments.`, { code: 'SHIFT_REQUIRED' });
+    let finalMethod = method;
 
     const id = tx(() => {
       // Prices always come from the database, never from the client.
@@ -187,50 +250,62 @@ module.exports = function routes(io) {
         if (it.product_id) {
           const p = get('SELECT * FROM products WHERE id=? AND active=1', [it.product_id]);
           if (!p) throw fail(400, 'An item in the cart is no longer for sale. Remove it and try again.');
-          return { product_id: p.id, name: p.name, sku: p.sku, category: p.category, qty, price: p.price, taxable: p.taxable };
+          return { product_id: p.id, name: p.name, sku: p.sku, category: p.category, qty, price: p.price, taxable: p.taxable, min_age: Math.max(catAge(p.category), p.min_age || 0) };
         }
-        const price = r2(it.price);
+        const price = r2(it.price), category = String(it.category || '').slice(0, 60);
         if (!(price > 0)) throw fail(400, 'Custom items need a price above zero.');
-        return { product_id: null, name: String(it.name || 'Custom item').slice(0, 80), sku: '', category: String(it.category || '').slice(0, 60),
-          qty, price, taxable: it.taxable === false || it.taxable === 0 ? 0 : 1 };
+        return { product_id: null, name: String(it.name || 'Custom item').slice(0, 80), sku: '', category, qty, price,
+          taxable: it.taxable === false || it.taxable === 0 ? 0 : 1, min_age: catAge(category) };
       });
+      const maxAge = Math.max(0, ...lines.map(l => l.min_age));
+      if (maxAge > 0 && !req.body.age_verified) {
+        throw fail(400, `Age check needed: this sale has items for customers ${maxAge}+. Check ID and confirm before taking payment.`, { code: 'AGE_REQUIRED', min_age: maxAge });
+      }
       lines.forEach(l => { l.line_total = r2(l.qty * l.price); });
       const subtotal = r2(lines.reduce((a, l) => a + l.line_total, 0));
       const dv = Number(discount.value) || 0;
       const disc = r2(Math.min(Math.max(discount.type === 'fixed' ? dv : subtotal * dv / 100, 0), subtotal));
-      // Loyalty redemption works like a pre-tax discount.
-      let redeemPts = Math.floor(Number(req.body.redeem_points) || 0), redeemVal = 0;
+      const taxable = lines.filter(l => l.taxable).reduce((a, l) => a + l.line_total, 0);
+      const tax = r2(taxable * (subtotal ? 1 - disc / subtotal : 0) * (Number(s.tax_rate) || 0) / 100);
+      const total = r2(subtotal - disc + tax);
+
+      // Points pay toward the total (after tax), like any other tender.
+      let redeemPts = Math.floor(Number(req.body.redeem_points) || 0), redeemVal = 0, redeemAuth = null;
       const pv = Number(s.point_value) || 0;
       if (redeemPts > 0) {
-        if (!customer || !loyalty || !pv) throw fail(400, 'Points can only be redeemed for a selected customer with loyalty turned on.');
+        if (!customer || !loyalty || !pv) throw fail(400, 'Points can only be used by a linked customer when loyalty is turned on.');
         if (redeemPts > customer.points) throw fail(400, `${customer.name} only has ${customer.points} points.`);
-        if (redeemPts < (Number(s.min_redeem) || 0)) throw fail(400, `Redeem at least ${s.min_redeem} points at a time.`);
-        redeemPts = Math.min(redeemPts, Math.floor((subtotal - disc) / pv));
+        if (redeemPts < (Number(s.min_redeem) || 0)) throw fail(400, `Use at least ${s.min_redeem} points at a time.`);
+        redeemPts = Math.min(redeemPts, Math.floor(total / pv + 1e-9)); // never take more points than the bill needs
         redeemVal = r2(redeemPts * pv);
+        redeemAuth = checkRedeemAuth(customer, req.body.redeem_auth, req.ip);
       }
-      const reduction = disc + redeemVal;
-      const taxable = lines.filter(l => l.taxable).reduce((a, l) => a + l.line_total, 0);
-      const tax = r2(taxable * (subtotal ? 1 - reduction / subtotal : 0) * (Number(s.tax_rate) || 0) / 100);
-      const total = r2(subtotal - reduction + tax);
-      const earned = customer && loyalty ? Math.floor(total * (Number(s.points_per_unit) || 0)) : 0;
-      const paid = method === 'cash' ? r2(tendered ?? total) : total;
-      if (paid < total) throw fail(400, 'Cash tendered is less than the total.');
+      const due = r2(total - redeemVal);
+      if (method === 'loyalty' && due > 0) throw fail(400, `Points cover ${m(redeemVal)} of ${m(total)}. Choose how to pay the remaining ${m(due)}.`);
+      finalMethod = due === 0 && redeemVal > 0 ? 'loyalty' : method;
+      if (finalMethod === 'loyalty' && !redeemVal) throw fail(400, 'Choose how to pay.');
+      const paid = finalMethod === 'cash' ? r2(tendered ?? due) : finalMethod === 'loyalty' ? 0 : due;
+      if (finalMethod === 'cash' && paid < due) throw fail(400, 'Cash tendered is less than the amount due.');
+      const change = finalMethod === 'cash' ? r2(paid - due) : 0;
+      const earned = customer && loyalty ? Math.floor(due * (Number(s.points_per_unit) || 0)) : 0;
 
       const now = new Date().toISOString();
       const sale = run(`INSERT INTO sales(user_id,cashier,register_id,subtotal,discount,tax,total,method,tendered,change_due,note,created_at,
-          customer_id,customer_name,points_earned,points_redeemed,redeem_value) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [req.user.id, req.user.name, register, subtotal, disc, tax, total, method, paid, r2(paid - total), String(note).slice(0, 200), now,
-          customer?.id, customer?.name, earned, redeemPts, redeemVal]);
-      run('UPDATE sales SET receipt_no=? WHERE id=?', ['R' + String(sale.id).padStart(6, '0'), sale.id]);
+          customer_id,customer_name,points_earned,points_redeemed,redeem_value,shift_id,age_min,age_verified_by,age_method,redeem_auth)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [req.user.id, req.user.name, register, subtotal, disc, tax, total, finalMethod, paid, change, String(note).slice(0, 200), now,
+          customer?.id, customer?.name, earned, redeemPts, redeemVal, shift?.id, maxAge || null, maxAge ? req.user.name : null,
+          maxAge ? String(req.body.age_method || 'id').slice(0, 10) : null, redeemAuth]);
+      const rno = 'R' + String(sale.id).padStart(6, '0');
+      run('UPDATE sales SET receipt_no=? WHERE id=?', [rno, sale.id]);
       lines.forEach(l => {
-        run('INSERT INTO sale_items(sale_id,product_id,name,sku,category,qty,price,line_total,taxable) VALUES(?,?,?,?,?,?,?,?,?)',
-          [sale.id, l.product_id, l.name, l.sku, l.category, l.qty, l.price, l.line_total, l.taxable]);
+        run('INSERT INTO sale_items(sale_id,product_id,name,sku,category,qty,price,line_total,taxable,min_age) VALUES(?,?,?,?,?,?,?,?,?,?)',
+          [sale.id, l.product_id, l.name, l.sku, l.category, l.qty, l.price, l.line_total, l.taxable, l.min_age || null]);
         if (l.product_id) run('UPDATE products SET stock=stock-? WHERE id=?', [l.qty, l.product_id]);
       });
       if (customer) {
-        const rno = 'R' + String(sale.id).padStart(6, '0');
         run('UPDATE customers SET total_spent=total_spent+?, visits=visits+1, last_visit=? WHERE id=?', [total, now, customer.id]);
-        if (redeemPts) addPoints(customer.id, -redeemPts, `Redeemed on ${rno}`, sale.id, req.user.name);
+        if (redeemPts) addPoints(customer.id, -redeemPts, `Paid with points on ${rno}`, sale.id, req.user.name);
         if (earned) addPoints(customer.id, earned, `Earned on ${rno}`, sale.id, req.user.name);
       }
       return sale.id;
@@ -239,12 +314,14 @@ module.exports = function routes(io) {
     db.saveNow(); // sales hit the disk before the register is told they succeeded
     const out = loadSale(id);
     carts.set(register, { items: [] });
-    io.to('display:' + register).emit('sale:complete', { total: out.sale.total, tendered: out.sale.tendered, change: out.sale.change_due, method,
-      customer: out.customer ? { name: out.customer.name, points: out.customer.points, earned: out.sale.points_earned } : null });
+    io.to('display:' + register).emit('sale:complete', { total: out.sale.total, due: r2(out.sale.total - out.sale.redeem_value), tendered: out.sale.tendered, change: out.sale.change_due, method: finalMethod,
+      pointsPaid: out.sale.redeem_value, customer: out.customer ? { name: out.customer.name, points: out.customer.points, earned: out.sale.points_earned } : null });
     io.to('admin').emit('sale:new', out.sale);
     if (s.printer_ip && s.auto_print === '1') printNetwork(buildReceipt(out.sale, out.items, s, out.customer), s.printer_ip, s.printer_port).catch(e => console.warn(e.message));
-    if (s.drawer_when === 'all' || (s.drawer_when === 'cash' && method === 'cash')) {
-      out.drawer = await kickDrawer(s, register, `Sale ${out.sale.receipt_no} (${method})`, req.user.name, out.sale.id);
+    if (s.drawer_when === 'all' || (s.drawer_when === 'cash' && finalMethod === 'cash')) {
+      out.drawer = await kickDrawer(s, register, `Sale ${out.sale.receipt_no} (${finalMethod})`, req.user.name, out.sale.id);
+    } else if (s.drawer_port) {
+      out.drawer = { skipped: true, reason: s.drawer_when === 'cash' ? 'The drawer is set to open on cash sales only.' : 'Automatic opening is turned off.', quiet: s.drawer_when === 'cash' };
     }
     return out;
   }));
@@ -292,6 +369,7 @@ module.exports = function routes(io) {
   }));
 
   // ---------- Customers & loyalty ----------
+  const validCustomerPin = pin => { if (!/^\d{4,8}$/.test(String(pin))) throw fail(400, 'A loyalty PIN is 4 to 8 digits.'); return db.hashPin(pin); };
   const customerFields = b => {
     const name = String(b.name || '').trim();
     if (!name) throw fail(400, 'Customer name is required.');
@@ -301,18 +379,19 @@ module.exports = function routes(io) {
   };
   api.get('/customers', auth('pos', 'customers'), h(req => {
     const like = '%' + String(req.query.q || '').trim() + '%', digits = String(req.query.q || '').replace(/\D/g, '');
-    return all(`SELECT * FROM customers WHERE name LIKE ? OR email LIKE ? ${digits ? 'OR phone LIKE ?' : ''}
+    return all(`SELECT ${CUSTOMER_COLS} FROM customers WHERE name LIKE ? OR email LIKE ? ${digits ? 'OR phone LIKE ?' : ''}
                 ORDER BY (last_visit IS NULL), last_visit DESC, name LIMIT ?`,
     [like, like, ...(digits ? ['%' + digits + '%'] : []), Math.min(Number(req.query.limit) || 50, 2000)]);
   }));
   api.post('/customers', auth('pos', 'customers'), h(req => {
-    const { id } = run('INSERT INTO customers(name,phone,email,birthday,notes,created_at) VALUES(?,?,?,?,?,?)', [...customerFields(req.body), new Date().toISOString()]);
+    const pin = req.body.pin ? validCustomerPin(req.body.pin) : null;
+    const { id } = run('INSERT INTO customers(name,phone,email,birthday,notes,created_at,pin_hash) VALUES(?,?,?,?,?,?,?)', [...customerFields(req.body), new Date().toISOString(), pin]);
     const bonus = Math.floor(Number(req.body.welcome_points) || 0);
     if (bonus > 0 && req.user.permissions.includes('customers')) addPoints(id, bonus, 'Welcome bonus', null, req.user.name);
-    return get('SELECT * FROM customers WHERE id=?', [id]);
+    return get(`SELECT ${CUSTOMER_COLS} FROM customers WHERE id=?`, [id]);
   }));
   api.get('/customers/:id', auth('pos', 'customers'), h(req => {
-    const c = get('SELECT * FROM customers WHERE id=?', [req.params.id]);
+    const c = get(`SELECT ${CUSTOMER_COLS} FROM customers WHERE id=?`, [req.params.id]);
     if (!c) throw fail(404, 'Customer not found.');
     return {
       customer: c,
@@ -328,7 +407,8 @@ module.exports = function routes(io) {
     const f = customerFields({ ...c, ...req.body });
     run('UPDATE customers SET name=?,phone=?,email=?,birthday=?,notes=? WHERE id=?', [...f, c.id]);
     run('UPDATE sales SET customer_name=? WHERE customer_id=?', [f[0], c.id]);
-    return get('SELECT * FROM customers WHERE id=?', [c.id]);
+    if (req.body.pin !== undefined && req.body.pin !== null) run('UPDATE customers SET pin_hash=? WHERE id=?', [req.body.pin === '' ? null : validCustomerPin(req.body.pin), c.id]);
+    return get(`SELECT ${CUSTOMER_COLS} FROM customers WHERE id=?`, [c.id]);
   }));
   api.post('/customers/:id/points', auth('customers'), h(req => {
     const c = get('SELECT * FROM customers WHERE id=?', [req.params.id]);
@@ -337,7 +417,7 @@ module.exports = function routes(io) {
     if (!change) throw fail(400, 'Enter a number of points to add (or a negative number to remove).');
     if (c.points + change < 0) throw fail(400, `${c.name} only has ${c.points} points.`);
     addPoints(c.id, change, String(req.body.reason || 'Manual adjustment').slice(0, 120), null, req.user.name);
-    return get('SELECT * FROM customers WHERE id=?', [c.id]);
+    return get(`SELECT ${CUSTOMER_COLS} FROM customers WHERE id=?`, [c.id]);
   }));
   api.delete('/customers/:id', auth('customers'), h(req => {
     tx(() => {
@@ -346,6 +426,81 @@ module.exports = function routes(io) {
       run('DELETE FROM customers WHERE id=?', [req.params.id]);
     });
     return { ok: true };
+  }));
+
+  // ---------- Register shifts ----------
+  const canSeeShift = (req, sh) => req.user.permissions.includes('reports') || sh.user_id === req.user.id || req.user.permissions.includes('pos');
+  const loadShift = (req) => {
+    const sh = get('SELECT * FROM shifts WHERE id=?', [req.params.id]);
+    if (!sh) throw fail(404, 'Shift not found.');
+    if (!canSeeShift(req, sh)) throw fail(403, "You can only view your own shifts.");
+    return sh;
+  };
+  api.get('/shifts/current', auth('pos'), h(req => {
+    const sh = openShift(regId(req.query.register));
+    return { shift: sh || null, summary: sh ? reports.shiftSummary(sh.id) : null,
+      last: sh ? null : get("SELECT counted_cash, closed_at, user_name FROM shifts WHERE register_id=? AND status='closed' ORDER BY id DESC LIMIT 1", [regId(req.query.register)]) || null };
+  }));
+  api.post('/shifts/open', auth('pos'), h(async req => {
+    const register = regId(req.body.register), s = db.getSettings();
+    const existing = openShift(register);
+    if (existing) throw fail(409, `Register ${register} already has a shift open (started by ${existing.user_name} at ${new Date(existing.opened_at).toLocaleTimeString()}).`);
+    const cash = r2(req.body.opening_cash);
+    if (!(cash >= 0)) throw fail(400, 'Enter the starting cash in the drawer (0 or more).');
+    const { id } = run('INSERT INTO shifts(register_id,user_id,user_name,opened_at,opening_cash,open_note) VALUES(?,?,?,?,?,?)',
+      [register, req.user.id, req.user.name, new Date().toISOString(), cash, String(req.body.note || '').slice(0, 300)]);
+    db.saveNow();
+    io.emit('shift:changed', { register });
+    const drawerResult = s.shift_kick === '1' && s.drawer_port ? await kickDrawer(s, register, `Start shift #${id}`, req.user.name) : null;
+    return { shift: get('SELECT * FROM shifts WHERE id=?', [id]), drawer: drawerResult };
+  }));
+  api.post('/shifts/:id/movements', auth('pos'), h(async req => {
+    const sh = loadShift(req);
+    if (sh.status !== 'open') throw fail(409, 'This shift is already closed.');
+    const amount = r2(req.body.amount), type = req.body.type === 'in' ? 'in' : 'out';
+    if (!(amount > 0)) throw fail(400, 'Enter an amount above zero.');
+    if (!String(req.body.reason || '').trim()) throw fail(400, 'Enter a reason, e.g. "Bank drop" or "Bought milk for the shop".');
+    run('INSERT INTO shift_movements(shift_id,type,amount,reason,user_name,created_at) VALUES(?,?,?,?,?,?)',
+      [sh.id, type, amount, String(req.body.reason).trim().slice(0, 120), req.user.name, new Date().toISOString()]);
+    db.saveNow();
+    const s = db.getSettings();
+    const drawerResult = s.drawer_port ? await kickDrawer(s, sh.register_id, `Paid ${type} ${s.currency}${amount.toFixed(2)}: ${req.body.reason}`, req.user.name) : null;
+    return { summary: reports.shiftSummary(sh.id), drawer: drawerResult };
+  }));
+  api.get('/shifts/:id/summary', auth('pos', 'reports'), h(req => reports.shiftSummary(loadShift(req).id)));
+  api.post('/shifts/:id/close', auth('pos', 'reports'), h(async req => {
+    const sh = loadShift(req);
+    if (sh.status !== 'open') throw fail(409, 'This shift is already closed.');
+    const counted = r2(req.body.counted_cash);
+    if (!(counted >= 0)) throw fail(400, 'Enter the cash you counted in the drawer.');
+    const sum = reports.shiftSummary(sh.id);
+    run(`UPDATE shifts SET status='closed', closed_at=?, closed_by=?, counted_cash=?, expected_cash=?, variance=?, close_note=?, sales_total=?, sales_count=? WHERE id=?`,
+      [new Date().toISOString(), req.user.name, counted, sum.cash.expected, r2(counted - sum.cash.expected), String(req.body.note || '').slice(0, 300),
+        sum.totals.net, sum.totals.count, sh.id]);
+    db.saveNow();
+    io.emit('shift:changed', { register: sh.register_id });
+    const s = db.getSettings();
+    if (s.shift_kick === '1' && s.drawer_port && req.body.open_drawer) await kickDrawer(s, sh.register_id, `End shift #${sh.id}`, req.user.name);
+    return reports.shiftSummary(sh.id);
+  }));
+  api.get('/shifts', auth('reports'), h(req => {
+    const q = req.query, where = [], p = [];
+    const r = range(q); where.push('opened_at>=? AND opened_at<?'); p.push(r.from, r.to);
+    if (q.user_id) { where.push('user_id=?'); p.push(q.user_id); }
+    if (q.register) { where.push('register_id=?'); p.push(q.register); }
+    if (q.status) { where.push('status=?'); p.push(q.status); }
+    if (q.q) { where.push('(user_name LIKE ? OR closed_by LIKE ?)'); p.push('%' + q.q + '%', '%' + q.q + '%'); }
+    const rows = all(`SELECT * FROM shifts WHERE ${where.join(' AND ')} ORDER BY opened_at DESC LIMIT 1000`, p);
+    // Open shifts don't have a closing snapshot yet: fill in live figures.
+    return rows.map(sh => { if (sh.status !== 'open') return sh; const live = reports.shiftSummary(sh.id); return { ...sh, sales_total: live.totals.net, sales_count: live.totals.count, expected_cash: live.cash.expected }; });
+  }));
+  api.get('/shifts/people', auth('reports'), h(() => all('SELECT DISTINCT user_id, user_name FROM shifts ORDER BY user_name')));
+  api.get('/shifts/:id/report.pdf', auth('pos', 'reports'), h((req, res) => {
+    reports.shiftPdf(res, reports.shiftSummary(loadShift(req).id), db.getSettings());
+  }));
+  api.get('/reports/day.pdf', auth('reports'), h((req, res) => {
+    const { from, to } = range(req.query);
+    reports.dayPdf(res, reports.daySummary(from, to), db.getSettings(), String(req.query.label || new Date(from).toDateString()).slice(0, 80));
   }));
 
   // ---------- Cash drawer ----------
@@ -357,7 +512,7 @@ module.exports = function routes(io) {
     return r;
   }));
   api.post('/drawer/test', auth('settings'), h(async req => {
-    await drawer.openDrawer({ port: req.body.port, baud: req.body.baud, command: req.body.command }).catch(e => { throw fail(502, e.message); });
+    await drawer.openDrawer({ port: req.body.port, baud: req.body.baud, command: req.body.command, signal: req.body.signal }).catch(e => { throw fail(502, e.message); });
     run('INSERT INTO drawer_log(register_id,user_name,reason,ok,created_at) VALUES(?,?,?,1,?)', ['test', req.user.name, 'Test from Settings', new Date().toISOString()]);
     return { opened: true };
   }));
@@ -370,7 +525,8 @@ module.exports = function routes(io) {
     const w = "status='completed' AND created_at>=? AND created_at<?";
     return {
       totals: get(`SELECT COUNT(*) count, COALESCE(SUM(total),0) total, COALESCE(SUM(tax),0) tax, COALESCE(SUM(discount),0) discount FROM sales WHERE ${w}`, p),
-      byMethod: all(`SELECT method, COUNT(*) count, SUM(total) total FROM sales WHERE ${w} GROUP BY method ORDER BY total DESC`, p),
+      byMethod: all(`SELECT method, COUNT(*) count, ROUND(SUM(total-COALESCE(redeem_value,0)),2) total FROM sales WHERE ${w} AND total-COALESCE(redeem_value,0)>0.004 GROUP BY method
+                     UNION ALL SELECT 'loyalty points', COUNT(*), ROUND(SUM(redeem_value),2) FROM sales WHERE ${w} AND redeem_value>0 HAVING COUNT(*)>0 ORDER BY 3 DESC`, [...p, ...p]),
       byCashier: all(`SELECT cashier, COUNT(*) count, SUM(total) total FROM sales WHERE ${w} GROUP BY cashier ORDER BY total DESC`, p),
       top: all(`SELECT i.name, SUM(i.qty) qty, SUM(i.line_total) revenue FROM sale_items i JOIN sales s ON s.id=i.sale_id
                 WHERE s.status='completed' AND s.created_at>=? AND s.created_at<? GROUP BY i.name ORDER BY revenue DESC LIMIT 10`, p),

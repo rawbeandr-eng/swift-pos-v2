@@ -105,10 +105,16 @@ function buildReceipt(sale, items, s, customer = null) {
   if (on('show_item_count')) p.line(lr('Items', String(items.reduce((a, i) => a + i.qty, 0))));
   if (on('show_subtotal')) p.line(lr('Subtotal', m(sale.subtotal)));
   if (on('show_discount') && sale.discount > 0) p.line(lr('Discount', '-' + m(sale.discount)));
-  if (on('show_discount') && sale.redeem_value > 0) p.line(lr(`Points redeemed (${sale.points_redeemed})`, '-' + m(sale.redeem_value)));
   if (on('show_tax')) p.line(lr(on('show_tax_rate') ? `${s.tax_label} (${s.tax_rate}%)` : s.tax_label, m(sale.tax)));
   p.bold(true).size(1, 2).line(lr('TOTAL', m(sale.total))).size(1, 1).bold(false);
-  if (on('show_tender')) p.line(lr('Paid by', sale.method.toUpperCase())).line(lr('Tendered', m(sale.tendered))).line(lr('Change', m(sale.change_due)));
+  if (on('show_tender')) {
+    if (sale.redeem_value > 0) p.line(lr(`Paid with points (${sale.points_redeemed})`, m(sale.redeem_value)));
+    if (sale.method !== 'loyalty') {
+      p.line(lr('Paid by', sale.method.toUpperCase()));
+      if (sale.method === 'cash') p.line(lr('Tendered', m(sale.tendered))).line(lr('Change', m(sale.change_due)));
+      else if (sale.redeem_value > 0) p.line(lr('Amount charged', m(sale.total - sale.redeem_value)));
+    }
+  }
   if (on('show_loyalty') && sale.customer_id && (sale.points_earned || sale.points_redeemed || customer)) {
     p.line(rule);
     if (sale.points_earned) p.line(lr('Points earned', '+' + sale.points_earned));

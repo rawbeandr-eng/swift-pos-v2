@@ -4,7 +4,7 @@ const RECEIPT_ELEMENTS = [
   ['show_logo', 'Store logo'], ['show_store_name', 'Store name'], ['show_address', 'Address'], ['show_phone', 'Phone'],
   ['show_header', 'Top message'], ['show_receipt_no', 'Receipt number'], ['show_date', 'Date & time'], ['show_cashier', 'Cashier'],
   ['show_register', 'Register'], ['show_customer', 'Customer name'], ['show_sku', 'Item SKUs'], ['show_unit_price', 'Qty × unit price'],
-  ['show_item_count', 'Item count'], ['show_subtotal', 'Subtotal'], ['show_discount', 'Discounts & redemptions'], ['show_tax', 'Tax line'], ['show_tax_rate', 'Tax rate (%) next to tax name'],
+  ['show_item_count', 'Item count'], ['show_subtotal', 'Subtotal'], ['show_discount', 'Discounts'], ['show_tax', 'Tax line'], ['show_tax_rate', 'Tax rate (%) next to tax name'],
   ['show_tender', 'Payment, tendered & change'], ['show_loyalty', 'Points earned & balance'], ['show_note', 'Order note'],
   ['show_footer', 'Footer / return policy'], ['show_code', 'QR / barcode'],
 ];
@@ -52,10 +52,11 @@ function receiptHtml({ sale, items, customer }, s, width) {
     ${on('show_item_count') ? lr('Items', items.reduce((a, i) => a + i.qty, 0)) : ''}
     ${on('show_subtotal') ? lr('Subtotal', m(sale.subtotal)) : ''}
     ${on('show_discount') && sale.discount > 0 ? lr('Discount', '-' + m(sale.discount)) : ''}
-    ${on('show_discount') && sale.redeem_value > 0 ? lr(`Points redeemed (${sale.points_redeemed})`, '-' + m(sale.redeem_value)) : ''}
     ${on('show_tax') ? lr(esc(s.tax_label) + (on('show_tax_rate') ? ` (${esc(s.tax_rate)}%)` : ''), m(sale.tax)) : ''}
     ${lr('TOTAL', m(sale.total), 'big')}
-    ${on('show_tender') ? `<div class="rule"></div>${lr('Paid by', esc(sale.method.toUpperCase()))}${lr('Tendered', m(sale.tendered))}${lr('Change', m(sale.change_due), 'b')}` : ''}
+    ${on('show_tender') ? `<div class="rule"></div>${sale.redeem_value > 0 ? lr(`Paid with points (${sale.points_redeemed})`, m(sale.redeem_value)) : ''}
+      ${sale.method !== 'loyalty' ? lr('Paid by', esc(sale.method.toUpperCase())) : ''}
+      ${sale.method === 'cash' ? lr('Tendered', m(sale.tendered)) + lr('Change', m(sale.change_due), 'b') : sale.redeem_value > 0 && sale.method !== 'loyalty' ? lr('Amount charged', m(sale.total - sale.redeem_value)) : ''}` : ''}
     ${on('show_loyalty') && sale.customer_id ? `<div class="rule"></div>${sale.points_earned ? lr('Points earned', '+' + sale.points_earned) : ''}${customer ? lr('Points balance', customer.points) : ''}` : ''}
     ${on('show_note') && sale.note ? `<div class="rule"></div><p>Note: ${esc(sale.note)}</p>` : ''}
     <div class="rule"></div>
@@ -72,7 +73,7 @@ function applyPaper(el, s, width) {
 // Sample data for the Settings preview.
 const SAMPLE_RECEIPT = {
   sale: { receipt_no: 'R000123', created_at: new Date().toISOString(), cashier: 'Jamie', register_id: '1', customer_name: 'Jane Smith', customer_id: 1,
-    subtotal: 21.46, discount: 2.15, redeem_value: 1, points_redeemed: 100, tax: 1.83, total: 20.14, method: 'cash', tendered: 25, change_due: 4.86,
+    subtotal: 21.46, discount: 2.15, redeem_value: 1, points_redeemed: 100, tax: 1.83, total: 21.14, method: 'cash', tendered: 25, change_due: 4.86,
     points_earned: 20, note: 'Bag for the eggs, please', status: 'completed' },
   items: [{ name: 'Organic Milk 1L', sku: '1001', qty: 2, price: 3.99, line_total: 7.98, taxable: 1 },
     { name: 'Sourdough Bread', sku: '1002', qty: 1, price: 4.5, line_total: 4.5, taxable: 1 },

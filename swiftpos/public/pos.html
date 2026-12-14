@@ -11,6 +11,9 @@
     <div class="brand">Swift<b>POS</b></div>
     <button class="chip" id="reg-label" title="Change register number for this device">Register 1</button>
     <span class="chip" id="conn">Connecting…</span>
+    <span class="chip" id="shift-chip">No shift</span>
+    <button class="btn sm primary" id="btn-shift">Start shift</button>
+    <button class="btn sm" id="btn-cashio" hidden>Cash in/out</button>
     <div class="spacer"></div>
     <button class="btn sm" id="btn-tx">Transactions</button>
     <button class="btn sm" id="btn-display">Open customer display</button>
@@ -25,7 +28,10 @@
       <div class="row">
         <input class="inp grow" id="search" placeholder="Scan a barcode or search by name / SKU  (F2)" autocomplete="off" autofocus>
       </div>
-      <div class="cats" id="cats"></div>
+      <div class="row">
+        <select class="inp" id="cat" aria-label="Category" style="width:auto;min-width:220px"></select>
+        <span class="tag warn" id="cat-note" hidden></span>
+      </div>
       <div class="grid" id="grid"></div>
     </section>
 
@@ -48,9 +54,10 @@
         <input class="inp" id="note" placeholder="Order note (optional)">
         <div class="line"><span>Subtotal</span><span class="num" id="t-sub">$0.00</span></div>
         <div class="line"><span>Discount</span><span class="num" id="t-disc">-$0.00</span></div>
-        <div class="line" id="t-redeem-row" hidden><span id="t-redeem-l">Points redeemed</span><span class="num" id="t-redeem"></span></div>
         <div class="line"><span id="t-tax-l">Tax</span><span class="num" id="t-tax">$0.00</span></div>
         <div class="line total"><span>Total</span><span id="t-total">$0.00</span></div>
+        <div class="line" id="t-redeem-row" hidden><span id="t-redeem-l">Paid with points</span><span class="num" id="t-redeem"></span></div>
+        <div class="line" id="t-due-row" hidden style="color:var(--text);font-weight:700"><span>Amount due</span><span class="num" id="t-due"></span></div>
         <div class="row">
           <button class="btn grow" id="btn-last">Last receipt</button>
           <button class="btn grow" id="btn-drawer" title="Open the cash drawer without a sale (logged)">Open drawer</button>
@@ -64,15 +71,27 @@
   <div class="overlay" id="pay" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="pay-title">
       <h2 id="pay-title">Total due <span id="pay-total" class="num"></span></h2>
-      <div class="methods">
+      <div class="methods four">
         <button class="method on" data-m="cash">Cash</button>
         <button class="method" data-m="card">Card</button>
         <button class="method" data-m="mobile">Mobile</button>
+        <button class="method" data-m="loyalty">Loyalty points</button>
       </div>
-      <div id="redeem-box" class="panel" style="margin-bottom:14px;padding:12px" hidden>
-        <label class="field" style="margin-bottom:6px"><span id="redeem-label">Redeem loyalty points</span>
-          <div class="row"><input class="inp grow num" id="redeem" type="number" min="0" step="1" placeholder="0"><button type="button" class="btn sm" id="redeem-max">Use max</button></div></label>
-        <div class="muted" id="redeem-hint"></div>
+      <div id="loyalty-box" class="panel" style="margin-bottom:14px;padding:14px" hidden>
+        <div id="loy-customer"></div>
+        <div id="loy-body" hidden>
+          <label class="field" style="margin:10px 0 8px"><span>Points to use</span>
+            <div class="row"><input class="inp grow num" id="redeem" type="number" min="0" step="1" placeholder="0"><button type="button" class="btn sm" id="redeem-max">Use max</button></div></label>
+          <div class="muted" id="loy-hint" style="margin-bottom:10px"></div>
+          <div id="loy-auth-wrap" class="field" style="margin-bottom:10px"><span id="loy-auth-label"></span>
+            <input class="inp" id="loy-auth" autocomplete="off" inputmode="numeric" maxlength="8">
+            <label class="check" id="loy-staff" hidden style="margin:0"><input type="checkbox" id="loy-staff-ok"> I have checked the customer's identity</label></div>
+          <div id="rest-wrap" hidden>
+            <div class="line" style="margin-bottom:6px"><span>Remaining after points</span><span class="num" id="rest-amt"></span></div>
+            <label class="field" style="margin:0"><span>Pay the remaining amount by</span>
+              <select class="inp" id="rest-method"><option value="cash">Cash</option><option value="card">Card</option><option value="mobile">Mobile</option></select></label>
+          </div>
+        </div>
       </div>
       <div id="cash-box">
         <label class="field"><span>Cash tendered</span><input class="inp num" id="tendered" type="number" step="0.01" min="0" style="font-size:22px"></label>

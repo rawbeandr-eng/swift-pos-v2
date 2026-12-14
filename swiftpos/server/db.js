@@ -26,11 +26,12 @@ const DEFAULT_SETTINGS = {
   show_logo: '1', show_store_name: '1', show_address: '1', show_phone: '1', show_header: '1', show_receipt_no: '1', show_date: '1',
   show_cashier: '1', show_register: '1', show_customer: '1', show_sku: '0', show_unit_price: '1', show_item_count: '1',
   show_subtotal: '1', show_discount: '1', show_tax: '1', show_tax_rate: '1', show_tender: '1', show_loyalty: '1', show_note: '1', show_footer: '1', show_code: '1',
-  loyalty_enabled: '1', points_per_unit: '1', point_value: '0.01', min_redeem: '100',
+  loyalty_enabled: '1', points_per_unit: '1', redeem_points: '100', redeem_dollars: '1', min_redeem: '100',
   printer_ip: '', printer_port: '9100', open_drawer: '0',
-  drawer_port: '', drawer_baud: '9600', drawer_command: '1B 70 00 19 FA', drawer_when: 'all', drawer_register: '1', auto_print: '0', desktop_printer: '',
+  drawer_port: '', drawer_baud: '9600', drawer_command: '1B 70 00 19 FA', drawer_signal: 'bytes', drawer_when: 'all', drawer_register: '1', auto_print: '0', desktop_printer: '',
   display_welcome: 'Welcome! Your items will appear here.', display_thanks: 'Thank you! See you again soon.',
   slide_seconds: '6', overtime_after: '40',
+  require_shift: '1', default_float: '100', shift_kick: '1',
 };
 
 const SCHEMA = `
@@ -65,6 +66,14 @@ CREATE TABLE IF NOT EXISTS loyalty_ledger (
   sale_id INTEGER, user_name TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS drawer_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT, register_id TEXT, user_name TEXT, reason TEXT, sale_id INTEGER, ok INTEGER, error TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS categories (name TEXT PRIMARY KEY, min_age INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS shifts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, register_id TEXT NOT NULL, user_id INTEGER, user_name TEXT, opened_at TEXT NOT NULL, opening_cash REAL DEFAULT 0,
+  open_note TEXT, closed_at TEXT, closed_by TEXT, counted_cash REAL, expected_cash REAL, variance REAL, close_note TEXT,
+  sales_total REAL, sales_count INTEGER, status TEXT DEFAULT 'open');
+CREATE TABLE IF NOT EXISTS shift_movements (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, shift_id INTEGER NOT NULL, type TEXT NOT NULL, amount REAL NOT NULL, reason TEXT, user_name TEXT, created_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_shifts_open ON shifts(register_id, status);
 CREATE INDEX IF NOT EXISTS idx_sales_created ON sales(created_at);
 CREATE INDEX IF NOT EXISTS idx_items_sale ON sale_items(sale_id);
 CREATE INDEX IF NOT EXISTS idx_time_user ON time_entries(user_id, clock_in);
@@ -76,6 +85,8 @@ const MIGRATIONS = [
   ['products', 'image', 'TEXT'],
   ['sale_items', 'category', 'TEXT'],
   ['sales', 'customer_id', 'INTEGER'], ['sales', 'customer_name', 'TEXT'],
+  ['sales', 'shift_id', 'INTEGER'], ['sales', 'age_min', 'INTEGER'], ['sales', 'age_verified_by', 'TEXT'], ['sales', 'age_method', 'TEXT'], ['sales', 'redeem_auth', 'TEXT'],
+  ['products', 'min_age', 'INTEGER'], ['sale_items', 'min_age', 'INTEGER'], ['customers', 'pin_hash', 'TEXT'],
   ['sales', 'points_earned', 'INTEGER DEFAULT 0'], ['sales', 'points_redeemed', 'INTEGER DEFAULT 0'], ['sales', 'redeem_value', 'REAL DEFAULT 0'],
 ];
 function migrate() {
@@ -83,6 +94,12 @@ function migrate() {
     if (!all(`PRAGMA table_info(${table})`).some(c => c.name === col)) db.run(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
   }
   db.run('CREATE INDEX IF NOT EXISTS idx_sales_customer ON sales(customer_id)');
+  run('INSERT OR IGNORE INTO categories(name) SELECT DISTINCT category FROM products WHERE category IS NOT NULL');
+  if (!getSetting('migr_redeem_rate')) { // old installs stored "value of one point"; convert to "N points = $M"
+    const old = Number(getSetting('point_value'));
+    if (old > 0 && Math.abs(old - 0.01) > 1e-9) { setSetting('redeem_points', '1'); setSetting('redeem_dollars', String(old)); }
+    setSetting('migr_redeem_rate', '1');
+  }
   if (!getSetting('migr_customers_perm')) { // give existing manager roles the new customers permission once
     const m = get("SELECT permissions FROM roles WHERE name='manager'");
     if (m) { const p = JSON.parse(m.permissions); if (!p.includes('customers')) run("UPDATE roles SET permissions=? WHERE name='manager'", [JSON.stringify([...p, 'customers'])]); }
@@ -135,7 +152,9 @@ function saveNow() {
 const getSetting = k => get('SELECT value FROM settings WHERE key=?', [k])?.value;
 function getSettings() {
   const out = {};
-  all('SELECT key, value FROM settings').forEach(r => { if (r.key !== 'secret') out[r.key] = r.value; });
+  all('SELECT key, value FROM settings').forEach(r => { if (r.key !== 'secret' && !r.key.startsWith('migr_')) out[r.key] = r.value; });
+  // Derived: dollar value of a single point, from "N points = $M".
+  out.point_value = String((Number(out.redeem_dollars) || 0) / (Number(out.redeem_points) || 1));
   return out;
 }
 const setSetting = (k, v) => run('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', [k, String(v)]);
@@ -159,6 +178,7 @@ async function init() {
   if (!get('SELECT id FROM products LIMIT 1')) {
     SAMPLE_PRODUCTS.forEach(p => run('INSERT INTO products(name,sku,category,price,stock,emoji) VALUES(?,?,?,?,?,?)', p));
   }
+  run('INSERT OR IGNORE INTO categories(name) SELECT DISTINCT category FROM products WHERE category IS NOT NULL');
   saveNow();
 }
 

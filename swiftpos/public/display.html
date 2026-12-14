@@ -66,9 +66,10 @@
       <div class="hello" id="d-hello" hidden></div>
       <div class="line"><span>Subtotal</span><span class="num" id="d-sub"></span></div>
       <div class="line" id="d-disc-row"><span>Discount</span><span class="num" id="d-disc"></span></div>
-      <div class="line" id="d-redeem-row"><span id="d-redeem-l">Points redeemed</span><span class="num" id="d-redeem"></span></div>
       <div class="line"><span id="d-tax-l">Tax</span><span class="num" id="d-tax"></span></div>
-      <div class="due-label">Total</div>
+      <div class="line" id="d-gt-row"><span>Total</span><span class="num" id="d-gt"></span></div>
+      <div class="line" id="d-redeem-row"><span id="d-redeem-l">Paid with points</span><span class="num" id="d-redeem"></span></div>
+      <div class="due-label" id="d-due-label">Total</div>
       <div class="due" id="d-total"></div>
     </div>
   </section>
@@ -147,14 +148,17 @@
       $('d-sub').textContent = money(c.subtotal);
       $('d-disc-row').hidden = !(c.discount > 0);
       $('d-disc').textContent = '-' + money(c.discount);
-      $('d-redeem-row').hidden = !(c.redeemValue > 0);
-      $('d-redeem-l').textContent = `Points redeemed (${c.redeemPoints || 0})`;
+      const usingPoints = c.redeemValue > 0;
+      $('d-redeem-row').hidden = $('d-gt-row').hidden = !usingPoints;
+      $('d-redeem-l').textContent = `Paid with points (${c.redeemPoints || 0})`;
       $('d-redeem').textContent = '-' + money(c.redeemValue);
+      $('d-gt').textContent = money(c.total);
+      $('d-due-label').textContent = usingPoints ? 'Amount due' : 'Total';
       $('d-hello').hidden = !c.customer;
       if (c.customer) $('d-hello').innerHTML = `Hi, ${esc(c.customer.name.split(' ')[0])}!${c.customer.loyalty ? ` You have <b>${c.customer.points} points</b>.` : ''}`;
       $('d-tax-l').textContent = c.taxLabel || 'Tax';
       $('d-tax').textContent = money(c.tax);
-      $('d-total').textContent = money(c.total);
+      $('d-total').textContent = money(usingPoints ? c.due : c.total);
       $('items').scrollTop = $('items').scrollHeight;
     }
 
@@ -171,7 +175,8 @@
       $('thanks-msg').textContent = cfg.settings.display_thanks || 'Thank you!';
       $('thanks-chg').innerHTML = p.method === 'cash'
         ? `Your change<b>${esc(money(p.change))}</b>`
-        : `Paid ${esc(money(p.total))} by ${esc(p.method)}`;
+        : p.method === 'loyalty' ? `Paid in full with points`
+        : `Paid ${esc(money(p.due ?? p.total))} by ${esc(p.method)}${p.pointsPaid > 0 ? ' plus points' : ''}`;
       $('thanks-pts').textContent = p.customer && p.customer.earned ? `You earned ${p.customer.earned} points. New balance: ${p.customer.points}.` : '';
       prevCount = 0;
       show('thanks');
